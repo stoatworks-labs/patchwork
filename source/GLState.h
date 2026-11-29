@@ -5,115 +5,128 @@
 namespace patchwork
 {
 /**
-    The GL state this plugin changes, captured so it can be put back.
+    Everything of the host's that this plugin touches, put back as it was:
+    the fleet's `HostGLState`, saved on the way into InitGL, ProcessOpenGL and
+    DeInitGL and restored on every way out.
 
-    radar's, which is vectrix's, which lifted it from `resolume-scopes`' `Scopes.cpp`
-    unchanged, because the requirement is unchanged: FFGL requires the context to be returned in a
-    default state, and Resolume renders the rest of the composition with
-    whatever it finds. A plugin that leaves additive blending on is a plugin
-    that makes the *next* effect in the chain look broken, which is where the
-    bug report will come from.
+    Why it is needed here: every `ffglex::Scoped*` helper resets to 0 on exit
+    rather than restoring, so a draw left the host with no program and no
+    texture on units 0 to 2 (and no array texture on unit 1), whatever it had
+    bound; and loading did the same in small -- InitGL's quad left no vertex
+    array and no array buffer, and the empty ring no array texture on the
+    active unit. The capture this replaced (conway's, via radar) put back the
+    viewport, blend, vertex array and active unit only. All measured by
+    `pwtest --state`, on a host with its own of everything bound.
 
-    `ScopedGLState` is the only addition. The renderer has several early
-    returns -- a buffer that would not allocate, a shader that did not compile,
-    a sample count of one -- and every one of them has to put the state back.
-    Doing that by hand at each `return` is how one of them ends up missing it.
+    While drawing, blend, depth, scissor and cull are off, colour writes are
+    on and there is no unpack buffer: FFGL promises a default state, and these
+    would silently blend, clip, blank or redirect a pass if a host broke the
+    promise (a host's unpack buffer would turn the null pointer the ring is
+    allocated from into an offset into it).
+
+    The renderer has several early returns -- a buffer that would not
+    allocate, a shader that did not compile -- and every one of them has to
+    put the state back, which is why this is a scope and not two calls.
 */
-struct SavedGLState
+struct HostGLState
 {
-	GLint viewport[ 4 ];
-	GLboolean blend;
-	GLint blendSrcRGB;
-	GLint blendDstRGB;
-	GLint blendSrcAlpha;
-	GLint blendDstAlpha;
-	GLboolean programPointSize;
-	GLfloat clearColour[ 4 ];
-	GLboolean depthTest;
-	GLboolean cullFace;
-	GLboolean scissorTest;
-	GLint vertexArray;
-	GLint arrayBuffer;
-	GLint activeTexture;
-	GLboolean colourMask[ 4 ];
+	/// The draw binds units 0 to 2; the ring's array texture goes on unit 1,
+	/// and on the active unit (0, once this has run) when it is allocated.
+	static constexpr int kUnits = 3;
 
-	void Capture()
+	GLint viewport[ 4 ]      = {};
+	GLfloat clearColour[ 4 ] = {};
+	GLboolean colourMask[ 4 ] = { GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE };
+	GLboolean blend = GL_FALSE, depthTest = GL_FALSE, cullFace = GL_FALSE, scissorTest = GL_FALSE;
+	GLint blendSrcRGB = 0, blendDstRGB = 0, blendSrcAlpha = 0, blendDstAlpha = 0, blendEqRGB = 0, blendEqAlpha = 0;
+	GLint program = 0, vertexArray = 0, arrayBuffer = 0, unpackBuffer = 0;
+	GLint drawFramebuffer = 0, readFramebuffer = 0;
+	GLint unpackAlignment = 4;
+	GLint activeTexture   = GL_TEXTURE0;
+	GLint textures[ kUnits ]      = {};
+	GLint arrayTextures[ kUnits ] = {};
+
+	HostGLState()
 	{
 		glGetIntegerv( GL_VIEWPORT, viewport );
-		//The clear colour is state too, and the passes clear their buffers
-		//with their own. A host that clears with its colour after we return
-		//would otherwise clear to ours -- and an offline harness never sees
-		//it, because it sets its own before every frame.
 		glGetFloatv( GL_COLOR_CLEAR_VALUE, clearColour );
-		//FFGL promises the host hands over default state, but these three
-		//would silently eat geometry if one did not: a depth test rejects
-		//overlapping triangles at the same depth, culling drops the ones a
-		//fold turns over, a scissor clips a pass. Off for our passes, and
-		//put back as found.
+		glGetBooleanv( GL_COLOR_WRITEMASK, colourMask );
+		blend       = glIsEnabled( GL_BLEND );
 		depthTest   = glIsEnabled( GL_DEPTH_TEST );
 		cullFace    = glIsEnabled( GL_CULL_FACE );
 		scissorTest = glIsEnabled( GL_SCISSOR_TEST );
-		blend = glIsEnabled( GL_BLEND );
 		glGetIntegerv( GL_BLEND_SRC_RGB, &blendSrcRGB );
 		glGetIntegerv( GL_BLEND_DST_RGB, &blendDstRGB );
 		glGetIntegerv( GL_BLEND_SRC_ALPHA, &blendSrcAlpha );
 		glGetIntegerv( GL_BLEND_DST_ALPHA, &blendDstAlpha );
-		programPointSize = glIsEnabled( GL_PROGRAM_POINT_SIZE );
+		glGetIntegerv( GL_BLEND_EQUATION_RGB, &blendEqRGB );
+		glGetIntegerv( GL_BLEND_EQUATION_ALPHA, &blendEqAlpha );
+		glGetIntegerv( GL_CURRENT_PROGRAM, &program );
 		glGetIntegerv( GL_VERTEX_ARRAY_BINDING, &vertexArray );
 		glGetIntegerv( GL_ARRAY_BUFFER_BINDING, &arrayBuffer );
+		glGetIntegerv( GL_PIXEL_UNPACK_BUFFER_BINDING, &unpackBuffer );
+		glGetIntegerv( GL_DRAW_FRAMEBUFFER_BINDING, &drawFramebuffer );
+		glGetIntegerv( GL_READ_FRAMEBUFFER_BINDING, &readFramebuffer );
+		glGetIntegerv( GL_UNPACK_ALIGNMENT, &unpackAlignment );
 		glGetIntegerv( GL_ACTIVE_TEXTURE, &activeTexture );
-		//The count pass turns colour writes off; a host that found them off
-		//would draw nothing after us.
-		glGetBooleanv( GL_COLOR_WRITEMASK, colourMask );
-	}
+		for( int unit = 0; unit < kUnits; ++unit )
+		{
+			glActiveTexture( static_cast< GLenum >( GL_TEXTURE0 + unit ) );
+			glGetIntegerv( GL_TEXTURE_BINDING_2D, &textures[ unit ] );
+			glGetIntegerv( GL_TEXTURE_BINDING_2D_ARRAY, &arrayTextures[ unit ] );
+		}
+		glActiveTexture( GL_TEXTURE0 );
 
-	void Restore() const
-	{
-		glViewport( viewport[ 0 ], viewport[ 1 ], viewport[ 2 ], viewport[ 3 ] );
-		glClearColor( clearColour[ 0 ], clearColour[ 1 ], clearColour[ 2 ], clearColour[ 3 ] );
-		if( depthTest )
-			glEnable( GL_DEPTH_TEST );
-		if( cullFace )
-			glEnable( GL_CULL_FACE );
-		if( scissorTest )
-			glEnable( GL_SCISSOR_TEST );
-		glBlendFuncSeparate( blendSrcRGB, blendDstRGB, blendSrcAlpha, blendDstAlpha );
-		if( blend )
-			glEnable( GL_BLEND );
-		else
-			glDisable( GL_BLEND );
-		if( programPointSize )
-			glEnable( GL_PROGRAM_POINT_SIZE );
-		else
-			glDisable( GL_PROGRAM_POINT_SIZE );
-		//Put back the host's, not 0: a host that keeps a vertex array bound
-		//across plugin calls would otherwise find it gone.
-		glBindVertexArray( static_cast< GLuint >( vertexArray ) );
-		glBindBuffer( GL_ARRAY_BUFFER, static_cast< GLuint >( arrayBuffer ) );
-		glActiveTexture( static_cast< GLenum >( activeTexture ) );
-		glColorMask( colourMask[ 0 ], colourMask[ 1 ], colourMask[ 2 ], colourMask[ 3 ] );
-	}
-};
-
-/// Capture on the way in, restore on the way out, whichever way out it is.
-struct ScopedGLState
-{
-	SavedGLState saved;
-
-	ScopedGLState()
-	{
-		saved.Capture();
+		glDisable( GL_BLEND );
 		glDisable( GL_DEPTH_TEST );
 		glDisable( GL_CULL_FACE );
 		glDisable( GL_SCISSOR_TEST );
-	}
-	~ScopedGLState()
-	{
-		saved.Restore();
+		glColorMask( GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE );
+		//The ring and the empty ring are glTexImage3D from a pointer: with a
+		//host's unpack buffer bound that is an offset into it.
+		glBindBuffer( GL_PIXEL_UNPACK_BUFFER, 0 );
+		glPixelStorei( GL_UNPACK_ALIGNMENT, 4 );
 	}
 
-	ScopedGLState( const ScopedGLState& ) = delete;
-	ScopedGLState& operator=( const ScopedGLState& ) = delete;
+	~HostGLState()
+	{
+		for( int unit = kUnits - 1; unit >= 0; --unit )
+		{
+			glActiveTexture( static_cast< GLenum >( GL_TEXTURE0 + unit ) );
+			glBindTexture( GL_TEXTURE_2D, static_cast< GLuint >( textures[ unit ] ) );
+			glBindTexture( GL_TEXTURE_2D_ARRAY, static_cast< GLuint >( arrayTextures[ unit ] ) );
+		}
+		glActiveTexture( static_cast< GLenum >( activeTexture ) );
+		glUseProgram( static_cast< GLuint >( program ) );
+		glBindVertexArray( static_cast< GLuint >( vertexArray ) );
+		glBindBuffer( GL_ARRAY_BUFFER, static_cast< GLuint >( arrayBuffer ) );
+		glBindBuffer( GL_PIXEL_UNPACK_BUFFER, static_cast< GLuint >( unpackBuffer ) );
+		glBindFramebuffer( GL_DRAW_FRAMEBUFFER, static_cast< GLuint >( drawFramebuffer ) );
+		glBindFramebuffer( GL_READ_FRAMEBUFFER, static_cast< GLuint >( readFramebuffer ) );
+		glPixelStorei( GL_UNPACK_ALIGNMENT, unpackAlignment );
+		glViewport( viewport[ 0 ], viewport[ 1 ], viewport[ 2 ], viewport[ 3 ] );
+		glClearColor( clearColour[ 0 ], clearColour[ 1 ], clearColour[ 2 ], clearColour[ 3 ] );
+		glColorMask( colourMask[ 0 ], colourMask[ 1 ], colourMask[ 2 ], colourMask[ 3 ] );
+		glBlendFuncSeparate( static_cast< GLenum >( blendSrcRGB ), static_cast< GLenum >( blendDstRGB ),
+		                     static_cast< GLenum >( blendSrcAlpha ), static_cast< GLenum >( blendDstAlpha ) );
+		glBlendEquationSeparate( static_cast< GLenum >( blendEqRGB ), static_cast< GLenum >( blendEqAlpha ) );
+		set( GL_BLEND, blend );
+		set( GL_DEPTH_TEST, depthTest );
+		set( GL_CULL_FACE, cullFace );
+		set( GL_SCISSOR_TEST, scissorTest );
+	}
+
+	HostGLState( const HostGLState& )            = delete;
+	HostGLState& operator=( const HostGLState& ) = delete;
+
+private:
+	static void set( GLenum cap, GLboolean on )
+	{
+		if( on )
+			glEnable( cap );
+		else
+			glDisable( cap );
+	}
 };
 
 /// Unbind texture units 1 .. count-1 by hand, leaving unit 0 active.

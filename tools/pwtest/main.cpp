@@ -20,6 +20,12 @@
 
     PWTEST_RENDERER=software asks for Apple's software renderer by id, on a
     Mac with a GPU: what a GPU-less CI runner falls back to.
+
+    `--repeat N` draws every frame N times at the same host time, as Resolume
+    does (its preview, its output and its thumbnails); `--ms` sends the host's
+    clock in milliseconds from Resolume's ~5e8 and leaves the unit to the
+    plugin's vote, with the plugin's wall clock driven in step. Both apply to
+    every rig: the checks, --pipe, --film and --out.
 */
 
 #include "Controls.h"
@@ -27,6 +33,9 @@
 #include "Patchwork.h"
 #include "Shaders.h"
 #include "Wall.h"
+
+#include <dirent.h>
+#include <sys/stat.h>
 
 #include <OpenGL/OpenGL.h>
 #include <OpenGL/gl3.h>
@@ -165,6 +174,13 @@ bool writePng( const std::string& path, int width, int height, const Floats& rgb
 // The context.
 //---------------------------------------------------------------------------
 bool g_software = false;
+
+/// `--repeat N`: every frame drawn N times at the same host time.
+int g_repeat = 1;
+/// `--ms`: the host's clock in milliseconds, undeclared, like Resolume's.
+bool g_millis = false;
+/// Resolume's clock has been seen at ~499,217 s; it counts in milliseconds.
+constexpr double kResolumeOriginMs = 499217000.0;
 
 CGLContextObj createContext()
 {
@@ -438,6 +454,16 @@ struct Rig
 	double fps         = 60.0;
 	double clockOffset = 0.0;
 
+	/// The host's clock. By default seconds from 0, declared (the harness's
+	/// own); `--ms` makes it Resolume's: milliseconds from ~5e8, the unit left
+	/// to the plugin's vote. The plugin's wall clock is driven in step either
+	/// way, a millisecond on per repeat draw, as a real one would move.
+	bool declareUnit  = !g_millis;
+	double hostUnit   = g_millis ? 1000.0 : 1.0;///< host readings per second
+	double hostOrigin = g_millis ? kResolumeOriginMs : 0.0;
+	/// Draws per frame, all at the frame's host time (`--repeat N`).
+	int repeats = g_repeat;
+
 	ProcessOpenGLStruct process    = {};
 	FFGLTextureStruct inputStruct  = {};
 	FFGLTextureStruct* inputs[ 1 ] = { nullptr };
@@ -493,7 +519,8 @@ struct Rig
 			std::fprintf( stderr, "InitGL failed -- see ~/Library/Logs/patchwork for which shader\n" );
 			return false;
 		}
-		plugin.SetClockScaleForTest( 1.0 );
+		if( declareUnit )
+			plugin.SetClockScaleForTest( 1.0 );
 		return attach( w, h, picture );
 	}
 
@@ -521,16 +548,20 @@ struct Rig
 		for( int i = 0; i < frames; ++i )
 		{
 			const double seconds = clockOffset + static_cast< double >( frame ) / fps;
-			plugin.SetTime( seconds );
 			++frame;
-			glBindFramebuffer( GL_FRAMEBUFFER, outputFBO );
-			glViewport( 0, 0, width, height );
-			glClearColor( 0.0f, 0.0f, 0.0f, 0.0f );
-			glClear( GL_COLOR_BUFFER_BIT );
-			if( plugin.ProcessOpenGL( &process ) != FF_SUCCESS )
+			for( int draw = 0; draw < std::max( repeats, 1 ); ++draw )
 			{
-				std::fprintf( stderr, "ProcessOpenGL failed\n" );
-				return false;
+				plugin.SetWallForTest( seconds + 0.001 * draw );
+				plugin.SetTime( hostOrigin + seconds * hostUnit );
+				glBindFramebuffer( GL_FRAMEBUFFER, outputFBO );
+				glViewport( 0, 0, width, height );
+				glClearColor( 0.0f, 0.0f, 0.0f, 0.0f );
+				glClear( GL_COLOR_BUFFER_BIT );
+				if( plugin.ProcessOpenGL( &process ) != FF_SUCCESS )
+				{
+					std::fprintf( stderr, "ProcessOpenGL failed\n" );
+					return false;
+				}
 			}
 		}
 		return true;
@@ -1639,6 +1670,76 @@ int runHold( const Perturb& perturb )
 }
 
 //===========================================================================
+// --ring: a delay switched off and on again keeps its past.
+//
+// Two rigs on the same moving card, Hop Delay 1 frame/hop and Lag Tiles up.
+// One keeps them; the other turns both to 0 for three frames and back. From
+// the frame they are back, the two panels must be the same, float for float,
+// on every frame: the ring was kept (and written) through the gap, not
+// released and reallocated empty. Through the gap itself the panel must be a
+// third rig's that never had a delay: a ring held idle changes nothing. And a
+// ring with both delays down for longer than its grace is released, so an
+// unused delay still costs no memory.
+//===========================================================================
+int runRing( const Perturb& perturb )
+{
+	std::printf( "\n=== ring: Hop Delay and Lag Tiles through 0 and back keep the ring of past walls (the picture is a twin's that never\n"
+	             "    switched off); a ring idle past its grace is released\n" );
+	for( const Raster& raster : kRasters )
+	{
+		const Floats card = buildCard( raster.w, raster.h );
+		Rig kept, gap, never;
+		if( !startRig( kept, raster, card, perturb ) || !startRig( gap, raster, card, perturb ) || !startRig( never, raster, card, perturb ) )
+			return 1;
+		const int tw = ( raster.w + 4 ) / 5, th = ( raster.h + 3 ) / 4;
+		for( Rig* r : { &kept, &gap, &never } )
+		{
+			r->Set( PT_TILE_W, static_cast< float >( tw ) );
+			r->Set( PT_TILE_H, static_cast< float >( th ) );
+			r->Set( PT_HOP_DELAY, r == &never ? 0.0f : ParamFromHopDelay( 1.0 ) );
+			r->Set( PT_LAG_TILES, r == &never ? 0.0f : 0.3f );
+		}
+		int differing = 0, framesCompared = 0, idleDiffering = 0;
+		for( int f = 0; f < 60; ++f )
+		{
+			const bool off = f >= 30 && f < 33;
+			gap.Set( PT_HOP_DELAY, off ? 0.0f : ParamFromHopDelay( 1.0 ) );
+			gap.Set( PT_LAG_TILES, off ? 0.0f : 0.3f );
+			const Floats picture = pannedCard( card, raster.w, raster.h, 3 * f );
+			kept.Upload( picture );
+			gap.Upload( picture );
+			never.Upload( picture );
+			if( !kept.Render( 1 ) || !gap.Render( 1 ) || !never.Render( 1 ) )
+				return 1;
+			if( off )
+				idleDiffering += gap.Panel() != never.Panel();
+			if( f < 33 )
+				continue;
+			const Floats a = kept.Panel(), b = gap.Panel();
+			++framesCompared;
+			differing += a != b;
+		}
+		Check( differing == 0 && idleDiffering == 0,
+		       fmt( "%dx%d, 20 tiles at Hop Delay 1 frame/hop with Lag Tiles 0.3, both at 0 for frames 30-32: %d of the %d frames after differ "
+		            "from a twin's that kept them; %d of the 3 between from one that never had a delay",
+		            raster.w, raster.h, differing, framesCompared, idleDiffering ) );
+
+		//The grace runs out: released.
+		gap.Set( PT_HOP_DELAY, 0.0f );
+		gap.Set( PT_LAG_TILES, 0.0f );
+		if( !gap.Render( 1 ) )
+			return 1;
+		const int held = gap.plugin.RingDepth();
+		if( !gap.Render( 150 ) )
+			return 1;
+		Check( held > 0 && gap.plugin.RingDepth() == 0,
+		       fmt( "%dx%d, both delays down: the ring held (%d layers) the frame after, released (%d) 150 frames later", raster.w, raster.h, held,
+		            gap.plugin.RingDepth() ) );
+	}
+	return Verdict();
+}
+
+//===========================================================================
 // --heat: the one-pole, and red first.
 //===========================================================================
 int runHeat( const Perturb& perturb )
@@ -1850,86 +1951,424 @@ int runResize( const Perturb& perturb )
 }
 
 //===========================================================================
-// --state: the GL state the host hands over is the state it gets back.
+// --state: the GL state the host hands over is the state it gets back --
+// after InitGL, after every draw, after DeInitGL.
+//
+// Before each, the context is put in a state of the host's choosing; after
+// it every difference is counted by name. Two hosts:
+//
+//   default  FFGL's default bindings (every texture unit 0, unit 0 active, no
+//            program, no vertex array), plus values the plugin has no
+//            business touching: a clear colour, the pack and unpack
+//            alignments, an odd viewport.
+//   dirty    every binding something else -- a 2D texture on units 0 to 3
+//            and an array texture on units 0 to 2, unit 2 active, a program,
+//            a vertex array, an array buffer, a read framebuffer of its own --
+//            with blend (its own function and equation), scissor, depth test
+//            and culling on, alpha writes off, and a GL error left pending.
+//            FFGL says a host will not do this; the plugin puts it all back
+//            anyway, and its picture must be the default host's (and its ring
+//            must still allocate).
+//
+// Three frames with the ring and the hold live, then two at a new raster, so
+// every buffer is allocated on the host's state twice.
 //===========================================================================
+GLuint compileHostProgram()
+{
+	const char* vs = "#version 410 core\nvoid main(){ gl_Position = vec4( 0.0 ); }\n";
+	const char* fs = "#version 410 core\nout vec4 c;\nvoid main(){ c = vec4( 1.0 ); }\n";
+	const GLuint v = glCreateShader( GL_VERTEX_SHADER );
+	glShaderSource( v, 1, &vs, nullptr );
+	glCompileShader( v );
+	const GLuint f = glCreateShader( GL_FRAGMENT_SHADER );
+	glShaderSource( f, 1, &fs, nullptr );
+	glCompileShader( f );
+	const GLuint program = glCreateProgram();
+	glAttachShader( program, v );
+	glAttachShader( program, f );
+	glLinkProgram( program );
+	glDeleteShader( v );
+	glDeleteShader( f );
+	return program;
+}
+
 int runState( const Perturb& )
 {
-	std::printf( "\n=== state: the GL state the host hands over is the state it gets back\n" );
-	Rig rig;
-	if( !rig.Init( 320, 180 ) )
-		return 1;
-	rig.Set( PT_HOP_DELAY, 0.3f );
-	rig.Set( PT_LOST_SIGNAL, static_cast< float >( LostSignal::Hold ) );
-	GLuint hostArray = 0, hostBuffer = 0;
+	std::printf( "\n=== state: the GL state the host hands over is the state it gets back -- after InitGL, every draw and DeInitGL,\n"
+	             "    from a default host and a dirty one\n" );
+	constexpr int kUnits = 4, kArrayUnits = 3, kCheckedUnits = 10;
+	constexpr GLfloat kClear[ 4 ] = { 0.2f, 0.3f, 0.4f, 0.5f };
+	constexpr GLint kPack = 8, kUnpack = 2;
+	GLuint hostTextures[ kUnits ] = {}, hostArrays[ kArrayUnits ] = {};
+	glGenTextures( kUnits, hostTextures );
+	glGenTextures( kArrayUnits, hostArrays );
+	for( GLuint t : hostTextures )
+	{
+		glBindTexture( GL_TEXTURE_2D, t );
+		glTexImage2D( GL_TEXTURE_2D, 0, GL_RGBA8, 4, 4, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr );
+	}
+	glBindTexture( GL_TEXTURE_2D, 0 );
+	for( GLuint t : hostArrays )
+	{
+		glBindTexture( GL_TEXTURE_2D_ARRAY, t );
+		glTexImage3D( GL_TEXTURE_2D_ARRAY, 0, GL_RGBA8, 4, 4, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr );
+	}
+	glBindTexture( GL_TEXTURE_2D_ARRAY, 0 );
+	const GLuint hostProgram = compileHostProgram();
+	GLuint hostArray = 0, hostBuffer = 0, hostReadFBO = 0;
 	glGenVertexArrays( 1, &hostArray );
 	glGenBuffers( 1, &hostBuffer );
-	int problems = 0;
-	std::string what;
-	for( int frame = 0; frame < 3; ++frame )
+	glGenFramebuffers( 1, &hostReadFBO );
+
+	const Floats card = buildCard( 320, 180 ), small = buildCard( 200, 120 );
+	Floats pictures[ 2 ];
+	int failures = 0;
+	for( int h = 0; h < 2; ++h )
 	{
-		glBindFramebuffer( GL_FRAMEBUFFER, rig.outputFBO );
-		glViewport( 7, 5, 300, 170 );
-		glBindVertexArray( hostArray );
-		glBindBuffer( GL_ARRAY_BUFFER, hostBuffer );
-		glEnable( GL_BLEND );
-		glBlendFuncSeparate( GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ZERO );
-		glClearColor( 0.2f, 0.3f, 0.4f, 0.5f );
-		glEnable( GL_SCISSOR_TEST );
-		glScissor( 0, 0, 320, 180 );
-		glActiveTexture( GL_TEXTURE0 );
-		glUseProgram( 0 );
-		rig.plugin.SetTime( frame / 60.0 );
-		if( rig.plugin.ProcessOpenGL( &rig.process ) != FF_SUCCESS )
-			return 1;
-		GLint viewport[ 4 ] = {}, array = 0, buffer = 0, program = 0, unit = 0, fbo = 0, src = 0, dst = 0;
-		GLfloat clear[ 4 ]   = {};
-		GLboolean mask[ 4 ]  = {};
-		glGetIntegerv( GL_VIEWPORT, viewport );
-		glGetIntegerv( GL_VERTEX_ARRAY_BINDING, &array );
-		glGetIntegerv( GL_ARRAY_BUFFER_BINDING, &buffer );
-		glGetIntegerv( GL_CURRENT_PROGRAM, &program );
-		glGetIntegerv( GL_ACTIVE_TEXTURE, &unit );
-		glGetIntegerv( GL_FRAMEBUFFER_BINDING, &fbo );
-		glGetIntegerv( GL_BLEND_SRC_RGB, &src );
-		glGetIntegerv( GL_BLEND_DST_RGB, &dst );
-		glGetFloatv( GL_COLOR_CLEAR_VALUE, clear );
-		glGetBooleanv( GL_COLOR_WRITEMASK, mask );
-		auto expect = [ & ]( bool ok, const char* name ) {
-			if( !ok )
+		const bool dirty = h == 1;
+		std::map< std::string, int > leaks;
+		//The host's state before a call. `drawFBO` is what the host draws into:
+		//the HostFBO for a draw, its own framebuffer (dirty) or 0 for a load.
+		GLuint drawFBO = 0;
+		GLint wantViewport[ 4 ] = {};
+		auto setHost = [ & ]( GLuint fbo, int vx, int vy, int vw, int vh ) {
+			while( glGetError() != GL_NO_ERROR )
 			{
-				++problems;
-				what += std::string( " " ) + name;
+			}
+			//A draw's host clears its framebuffer first: outside the viewport
+			//the display pass never writes, and a new texture's memory is
+			//undefined (garbage on the software renderer).
+			if( fbo != 0 && fbo != hostReadFBO )
+			{
+				glBindFramebuffer( GL_FRAMEBUFFER, fbo );
+				glDisable( GL_SCISSOR_TEST );
+				glColorMask( GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE );
+				glClearColor( 0.0f, 0.0f, 0.0f, 0.0f );
+				glClear( GL_COLOR_BUFFER_BIT );
+			}
+			drawFBO         = fbo;
+			wantViewport[ 0 ] = vx;
+			wantViewport[ 1 ] = vy;
+			wantViewport[ 2 ] = vw;
+			wantViewport[ 3 ] = vh;
+			glBindFramebuffer( GL_DRAW_FRAMEBUFFER, fbo );
+			glBindFramebuffer( GL_READ_FRAMEBUFFER, dirty ? hostReadFBO : fbo );
+			glViewport( vx, vy, vw, vh );
+			glClearColor( kClear[ 0 ], kClear[ 1 ], kClear[ 2 ], kClear[ 3 ] );
+			glPixelStorei( GL_PACK_ALIGNMENT, kPack );
+			glPixelStorei( GL_UNPACK_ALIGNMENT, kUnpack );
+			for( int unit = kCheckedUnits - 1; unit >= 0; --unit )
+			{
+				glActiveTexture( static_cast< GLenum >( GL_TEXTURE0 + unit ) );
+				glBindTexture( GL_TEXTURE_2D, dirty && unit < kUnits ? hostTextures[ unit ] : 0 );
+				glBindTexture( GL_TEXTURE_2D_ARRAY, dirty && unit < kArrayUnits ? hostArrays[ unit ] : 0 );
+			}
+			glActiveTexture( dirty ? GL_TEXTURE2 : GL_TEXTURE0 );
+			glUseProgram( dirty ? hostProgram : 0 );
+			glBindVertexArray( dirty ? hostArray : 0 );
+			glBindBuffer( GL_ARRAY_BUFFER, dirty ? hostBuffer : 0 );
+			if( dirty )
+			{
+				glEnable( GL_BLEND );
+				glBlendFuncSeparate( GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ZERO );
+				glBlendEquationSeparate( GL_FUNC_REVERSE_SUBTRACT, GL_MAX );
+				glEnable( GL_SCISSOR_TEST );
+				glScissor( 0, 0, 16, 16 );
+				glEnable( GL_DEPTH_TEST );
+				glEnable( GL_CULL_FACE );
+				glCullFace( GL_FRONT_AND_BACK );
+				glColorMask( GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE );
+				//A GL error the host has not read yet.
+				glEnable( static_cast< GLenum >( 0xFFFF ) );
+			}
+			else
+			{
+				glDisable( GL_BLEND );
+				glBlendFuncSeparate( GL_ONE, GL_ZERO, GL_ONE, GL_ZERO );
+				glBlendEquationSeparate( GL_FUNC_ADD, GL_FUNC_ADD );
+				glDisable( GL_SCISSOR_TEST );
+				glDisable( GL_DEPTH_TEST );
+				glDisable( GL_CULL_FACE );
+				glColorMask( GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE );
 			}
 		};
-		expect( viewport[ 0 ] == 7 && viewport[ 1 ] == 5 && viewport[ 2 ] == 300 && viewport[ 3 ] == 170, "viewport" );
-		expect( array == static_cast< GLint >( hostArray ), "vertex-array" );
-		expect( buffer == static_cast< GLint >( hostBuffer ), "array-buffer" );
-		expect( program == 0, "program" );
-		expect( unit == GL_TEXTURE0, "active-unit" );
-		expect( fbo == static_cast< GLint >( rig.outputFBO ), "framebuffer" );
-		expect( glIsEnabled( GL_BLEND ) && src == GL_SRC_ALPHA && dst == GL_ONE_MINUS_SRC_ALPHA, "blend" );
-		expect( glIsEnabled( GL_SCISSOR_TEST ), "scissor" );
-		expect( clear[ 0 ] == 0.2f && clear[ 1 ] == 0.3f && clear[ 2 ] == 0.4f && clear[ 3 ] == 0.5f, "clear-colour" );
-		expect( mask[ 0 ] && mask[ 1 ] && mask[ 2 ] && mask[ 3 ], "colour-mask" );
-		for( int u = 0; u < 10; ++u )
+		auto compare = [ & ]( const std::string& call ) {
+			GLint v = 0, v2 = 0;
+			auto leak = [ & ]( bool changed, const char* what ) {
+				if( changed )
+					++leaks[ call + " " + what ];
+			};
+			//An error pending now is the plugin's -- except on the dirty host,
+			//which left one of its own, and may find it still there.
+			if( !dirty )
+				leak( glGetError() != GL_NO_ERROR, "GL error" );
+			glGetIntegerv( GL_DRAW_FRAMEBUFFER_BINDING, &v );
+			leak( static_cast< GLuint >( v ) != drawFBO, "draw framebuffer" );
+			glGetIntegerv( GL_READ_FRAMEBUFFER_BINDING, &v );
+			leak( static_cast< GLuint >( v ) != ( dirty ? hostReadFBO : drawFBO ), "read framebuffer" );
+			GLint viewport[ 4 ] = {};
+			glGetIntegerv( GL_VIEWPORT, viewport );
+			leak( std::memcmp( viewport, wantViewport, sizeof( viewport ) ) != 0, "viewport" );
+			GLfloat clear[ 4 ] = {};
+			glGetFloatv( GL_COLOR_CLEAR_VALUE, clear );
+			leak( std::memcmp( clear, kClear, sizeof( clear ) ) != 0, "clear colour" );
+			glGetIntegerv( GL_PACK_ALIGNMENT, &v );
+			leak( v != kPack, "pack alignment" );
+			glGetIntegerv( GL_UNPACK_ALIGNMENT, &v );
+			leak( v != kUnpack, "unpack alignment" );
+			leak( glIsEnabled( GL_BLEND ) != ( dirty ? GL_TRUE : GL_FALSE ), "blend" );
+			glGetIntegerv( GL_BLEND_SRC_RGB, &v );
+			glGetIntegerv( GL_BLEND_DST_ALPHA, &v2 );
+			leak( v != ( dirty ? GL_SRC_ALPHA : GL_ONE ) || v2 != GL_ZERO, "blend function" );
+			glGetIntegerv( GL_BLEND_EQUATION_RGB, &v );
+			glGetIntegerv( GL_BLEND_EQUATION_ALPHA, &v2 );
+			leak( v != ( dirty ? GL_FUNC_REVERSE_SUBTRACT : GL_FUNC_ADD ) || v2 != ( dirty ? GL_MAX : GL_FUNC_ADD ), "blend equation" );
+			leak( glIsEnabled( GL_SCISSOR_TEST ) != ( dirty ? GL_TRUE : GL_FALSE ), "scissor" );
+			leak( glIsEnabled( GL_DEPTH_TEST ) != ( dirty ? GL_TRUE : GL_FALSE ), "depth test" );
+			leak( glIsEnabled( GL_CULL_FACE ) != ( dirty ? GL_TRUE : GL_FALSE ), "cull face" );
+			GLboolean mask[ 4 ] = {};
+			glGetBooleanv( GL_COLOR_WRITEMASK, mask );
+			leak( !mask[ 0 ] || !mask[ 1 ] || !mask[ 2 ] || mask[ 3 ] != ( dirty ? GL_FALSE : GL_TRUE ), "colour mask" );
+			glGetIntegerv( GL_CURRENT_PROGRAM, &v );
+			leak( static_cast< GLuint >( v ) != ( dirty ? hostProgram : 0u ), "program" );
+			glGetIntegerv( GL_VERTEX_ARRAY_BINDING, &v );
+			leak( static_cast< GLuint >( v ) != ( dirty ? hostArray : 0u ), "vertex array" );
+			glGetIntegerv( GL_ARRAY_BUFFER_BINDING, &v );
+			leak( static_cast< GLuint >( v ) != ( dirty ? hostBuffer : 0u ), "array buffer" );
+			glGetIntegerv( GL_ACTIVE_TEXTURE, &v );
+			leak( v != static_cast< GLint >( dirty ? GL_TEXTURE2 : GL_TEXTURE0 ), "active unit" );
+			for( int unit = 0; unit < kCheckedUnits; ++unit )
+			{
+				glActiveTexture( static_cast< GLenum >( GL_TEXTURE0 + unit ) );
+				glGetIntegerv( GL_TEXTURE_BINDING_2D, &v );
+				glGetIntegerv( GL_TEXTURE_BINDING_2D_ARRAY, &v2 );
+				leak( static_cast< GLuint >( v ) != ( dirty && unit < kUnits ? hostTextures[ unit ] : 0u ), fmt( "texture on unit %d", unit ).c_str() );
+				leak( static_cast< GLuint >( v2 ) != ( dirty && unit < kArrayUnits ? hostArrays[ unit ] : 0u ),
+				      fmt( "array texture on unit %d", unit ).c_str() );
+			}
+		};
+
+		int ring = 0;
 		{
-			GLint bound = 0, boundArray = 0;
-			glActiveTexture( static_cast< GLenum >( GL_TEXTURE0 + u ) );
-			glGetIntegerv( GL_TEXTURE_BINDING_2D, &bound );
-			glGetIntegerv( GL_TEXTURE_BINDING_2D_ARRAY, &boundArray );
-			expect( bound == 0 && boundArray == 0, "texture-unit" );
+			Rig rig;
+			FFGLViewportStruct viewport = {};
+			viewport.width              = 320;
+			viewport.height             = 180;
+			setHost( dirty ? hostReadFBO : 0, 3, 4, 50, 60 );
+			if( rig.plugin.InitGL( &viewport ) != FF_SUCCESS )
+				return 1;
+			compare( "InitGL:" );
+			rig.plugin.SetClockScaleForTest( 1.0 );
+			if( !rig.attach( 320, 180, &card ) )
+				return 1;
+			rig.Set( PT_HOP_DELAY, 0.3f );
+			rig.Set( PT_LAG_TILES, 0.2f );
+			rig.Set( PT_LOST_SIGNAL, static_cast< float >( LostSignal::Hold ) );
+			rig.Set( PT_DROPOUTS, 0.3f );
+			for( int frame = 0; frame < 5; ++frame )
+			{
+				if( frame == 3 && !rig.Resize( 200, 120, &small ) )
+					return 1;
+				setHost( rig.outputFBO, 7, 5, rig.width - 14, rig.height - 10 );
+				rig.plugin.SetTime( frame / 60.0 );
+				if( rig.plugin.ProcessOpenGL( &rig.process ) != FF_SUCCESS )
+					return 1;
+				compare( "a draw:" );
+			}
+			ring = rig.plugin.RingDepth();
+			glBindFramebuffer( GL_FRAMEBUFFER, 0 );
+			pictures[ h ] = rig.Output();
+			setHost( dirty ? hostReadFBO : 0, 3, 4, 50, 60 );
+			rig.plugin.DeInitGL();
+			compare( "DeInitGL:" );
+			//Back to FFGL's defaults for the Rig's own teardown.
+			glBindFramebuffer( GL_FRAMEBUFFER, 0 );
+			glDisable( GL_BLEND );
+			glDisable( GL_SCISSOR_TEST );
+			glDisable( GL_DEPTH_TEST );
+			glDisable( GL_CULL_FACE );
+			glColorMask( GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE );
+			glUseProgram( 0 );
+			glBindVertexArray( 0 );
+			glBindBuffer( GL_ARRAY_BUFFER, 0 );
+			glPixelStorei( GL_PACK_ALIGNMENT, 1 );
+			glPixelStorei( GL_UNPACK_ALIGNMENT, 4 );
+			for( int unit = kCheckedUnits - 1; unit >= 0; --unit )
+			{
+				glActiveTexture( static_cast< GLenum >( GL_TEXTURE0 + unit ) );
+				glBindTexture( GL_TEXTURE_2D, 0 );
+				glBindTexture( GL_TEXTURE_2D_ARRAY, 0 );
+			}
+			while( glGetError() != GL_NO_ERROR )
+			{
+			}
 		}
-		glActiveTexture( GL_TEXTURE0 );
+
+		int total = 0;
+		std::string named;
+		for( const auto& entry : leaks )
+		{
+			total += entry.second;
+			named += fmt( " %s x%d;", entry.first.c_str(), entry.second );
+		}
+		const bool samePicture = !dirty || pictures[ 1 ] == pictures[ 0 ];
+		int valuesOff = 0;
+		double worstOff = 0.0;
+		if( dirty && pictures[ 1 ].size() == pictures[ 0 ].size() )
+			for( size_t i = 0; i < pictures[ 0 ].size(); ++i )
+				if( pictures[ 1 ][ i ] != pictures[ 0 ][ i ] )
+				{
+					++valuesOff;
+					worstOff = std::max( worstOff, static_cast< double >( std::fabs( pictures[ 1 ][ i ] - pictures[ 0 ][ i ] ) ) );
+				}
+		Check( total == 0 && samePicture && ring > 0,
+		       fmt( "%s host: InitGL, 5 draws (a new raster at the 4th) and DeInitGL: %d left changed%s; ring %d layers; picture %s",
+		            dirty ? "dirty  " : "default", total, named.empty() ? " (none)" : named.c_str(), ring,
+		            dirty ? ( samePicture ? "the default host's"
+		                                  : fmt( "DIFFERENT from the default host's (%d of %zu values, by up to %.3g)", valuesOff, pictures[ 0 ].size(), worstOff ).c_str() )
+		                  : "(the reference)" ) );
+		failures += total > 0 || !samePicture;
 	}
-	glDisable( GL_SCISSOR_TEST );
-	glDisable( GL_BLEND );
-	glBindVertexArray( 0 );
-	glBindBuffer( GL_ARRAY_BUFFER, 0 );
+	glDeleteTextures( kUnits, hostTextures );
+	glDeleteTextures( kArrayUnits, hostArrays );
+	glDeleteProgram( hostProgram );
 	glDeleteVertexArrays( 1, &hostArray );
 	glDeleteBuffers( 1, &hostBuffer );
-	Check( problems == 0, fmt( "three frames with the ring and the hold live: viewport, vertex array, array buffer, program, active unit, "
-	                           "framebuffer, blend, scissor, clear colour, colour mask, ten texture units (%d wrong:%s)",
-	                           problems, what.empty() ? " none" : what.c_str() ) );
+	glDeleteFramebuffers( 1, &hostReadFBO );
+	return Verdict();
+}
+
+//===========================================================================
+// --clock: the host's clock in whatever unit it sends, and the frame it is
+// handed over on.
+//
+// The plugin runs on the wall clock until four frames agree on the host's
+// unit, then switches to the host's. Two hosts, each with the unit left to the
+// vote and the plugin's wall clock driven in step: Resolume's (milliseconds
+// from ~5e8) and a seconds host whose clock starts at 3600. Each instant drawn
+// once, and three times (Resolume's preview, output and thumbnail; the wall
+// moves a millisecond between the draws). The repeat's phase is read after
+// every instant -- it is the sum of every dt the plugin took, times the speed
+// -- and must be the instant's own time on the host's clock; the heat, a
+// one-pole on the GPU, must be the one-pole of that time after 40 instants. A
+// step taken across the two clocks at the hand-over is the 0.25 s bound
+// dumped into one frame; a repeat that counts is a frame that never happened.
+//===========================================================================
+int runClock( const Perturb& perturb )
+{
+	std::printf( "\n=== clock: whatever unit the host's clock is in, every instant advances the plugin by exactly its own time --\n"
+	             "    through the vote, the hand-over to the host's clock and repeat draws of one instant\n" );
+	struct Host
+	{
+		const char* name;
+		double unit, origin;
+	};
+	const Host hosts[] = { { "Resolume's (ms from 499,217,000)", 1000.0, kResolumeOriginMs }, { "seconds from 3600", 1.0, 3600.0 } };
+	const Raster raster = kRasters.back();
+	const double speed  = RepeatSpeedFromParam( ParamFromRepeatSpeed( 1.0 ) );
+	const double tau    = HeatTimeFromParam( ParamFromHeatTime( 2.0 ) );
+	for( const Host& host : hosts )
+		for( int repeats : { 1, 3 } )
+		{
+			const Floats white = flatCard( raster.w, raster.h, 1.0f, 1.0f, 1.0f );
+			Rig rig;
+			rig.declareUnit = false;
+			rig.hostUnit    = host.unit;
+			rig.hostOrigin  = host.origin;
+			rig.repeats     = repeats;
+			if( !startRig( rig, raster, white, perturb ) )
+				return 1;
+			smallTiles( rig, raster );
+			rig.Set( PT_REPEAT_SPEED, ParamFromRepeatSpeed( 1.0 ) );
+			rig.Set( PT_HEAT, 1.0f );
+			rig.Set( PT_HEAT_TIME, ParamFromHeatTime( 2.0 ) );
+			constexpr int kInstants = 40;
+			double worst = 0.0;
+			int firstOff = -1;
+			for( int f = 0; f < kInstants; ++f )
+			{
+				if( !rig.Render( 1 ) )
+					return 1;
+				//The first instant has no previous one: dt 0.
+				const double err = std::fabs( rig.plugin.RepeatPhase() - speed * f / rig.fps );
+				worst            = std::max( worst, err );
+				if( err > 1e-6 && firstOff < 0 )
+					firstOff = f;
+			}
+			const double heat   = rig.State()[ 0 ];
+			const double expect = 1.0 - std::exp( -( kInstants - 1 ) / rig.fps / tau );
+			Check( worst <= 1e-6 && std::fabs( heat - expect ) <= kStateTol,
+			       fmt( "%s, unit undeclared, each instant drawn %d time%s, %d instants at 60 fps: worst |phase - speed x t| %.3g tiles "
+			            "(bound 1e-6)%s; heat %.6f against the one-pole's %.6f (bound %.0e)",
+			            host.name, repeats, repeats == 1 ? "" : "s", kInstants, worst,
+			            firstOff >= 0 ? fmt( ", off from instant %d", firstOff ).c_str() : "", heat, expect, kStateTol ) );
+		}
+	return Verdict();
+}
+
+//===========================================================================
+// --construct: the first constructor takes microseconds and touches no disk.
+//
+// Arena 7.29 constructs one instance on a thread while it deinitialises
+// another, and the SDK's prototype is deleted mid-instantiateGL when a
+// constructor is slow. The log folder is pointed at a path that does not
+// exist and has a quote in it (the shell the old diag::init ran broke on
+// one); after the FIRST constructor in the process it must still not exist,
+// and after InitGL it must hold the log. The time is held to 1 ms --
+// microseconds claimed, a thousand allowed on a loaded machine; the shell
+// cost several.
+//
+// Must be the first Patchwork this process makes: run it on its own.
+//===========================================================================
+bool pathExists( const std::string& path )
+{
+	struct stat st;
+	return ::stat( path.c_str(), &st ) == 0;
+}
+
+int runConstruct( const Perturb& )
+{
+	std::printf( "\n=== construct: the first constructor takes microseconds and touches no disk; the log folder arrives at InitGL\n" );
+	char base[] = "/tmp/pwtest-construct-XXXXXX";
+	if( ::mkdtemp( base ) == nullptr )
+	{
+		Check( false, "could not make a temporary folder" );
+		return Verdict();
+	}
+	const std::string parent = std::string( base ) + "/it's logs";
+	const std::string logDir = parent + "/patchwork";
+	::setenv( "PATCHWORK_LOG_DIR", logDir.c_str(), 1 );
+
+	const auto start   = std::chrono::steady_clock::now();
+	Patchwork* plugin  = new Patchwork;
+	const auto end     = std::chrono::steady_clock::now();
+	const double us    = std::chrono::duration< double, std::micro >( end - start ).count();
+	const bool untouched = !pathExists( parent );
+
+	std::vector< std::string > made;
+	FFGLViewportStruct viewport = {};
+	viewport.width              = 64;
+	viewport.height             = 36;
+	const bool initialised      = plugin->InitGL( &viewport ) == FF_SUCCESS;
+	if( DIR* dir = ::opendir( logDir.c_str() ) )
+	{
+		while( const dirent* entry = ::readdir( dir ) )
+			if( std::strncmp( entry->d_name, "patchwork.", 10 ) == 0 )
+				made.push_back( logDir + "/" + entry->d_name );
+		::closedir( dir );
+	}
+	plugin->DeInitGL();
+	delete plugin;
+	::unsetenv( "PATCHWORK_LOG_DIR" );
+	for( const std::string& file : made )
+		::unlink( file.c_str() );
+	::rmdir( logDir.c_str() );
+	::rmdir( parent.c_str() );
+	::rmdir( base );
+
+	Check( us < 1000.0, fmt( "the first constructor took %.0f us (bound 1000)", us ) );
+	Check( untouched, fmt( "a log folder with a quote in its path: %s by the constructor", untouched ? "untouched" : "CREATED" ) );
+	Check( initialised && !made.empty(), fmt( "InitGL %s; the log %s there", initialised ? "succeeded" : "FAILED", made.empty() ? "is NOT" : "is" ) );
 	return Verdict();
 }
 
@@ -2123,6 +2562,7 @@ const std::vector< CheckEntry >& checks()
 		{ "zebra", runZebra, false },       { "chain", runChain, false },    { "repeat", runRepeat, false },
 		{ "hold", runHold, false },         { "heat", runHeat, false },      { "psu", runPsu, false },
 		{ "leds", runLeds, false },         { "resize", runResize, false },  { "state", runState, false },
+		{ "ring", runRing, false },         { "clock", runClock, false },     { "construct", runConstruct, false },
 		{ "chain-law", runChainLaw, true }, { "motion-law", runMotionLaw, true }, { "cues", runCues, true },
 		{ "names", runNames, true },
 	};
@@ -2227,8 +2667,12 @@ int main( int argc, char** argv )
 			             "  --pipe            raw RGBA frames in on stdin, out on stdout\n"
 			             "  --film N          N frames of the card, raw RGBA on stdout\n"
 			             "  --script PATH     cues for --pipe/--film: 'frame Name value'\n"
+	             "  --repeat N        draw every frame N times at the same host time, as Resolume does (any mode;\n"
+	             "                    a number must follow: --repeat alone is the Repeat Tiles check)\n"
+	             "  --ms              the host's clock in milliseconds from ~5e8, the unit left to the vote (any mode)\n"
 			             "  --expect          a draft of the fleet Arena gate's expectation\n\n"
 			             "  checks: --identity --tiles --batches --zebra --chain --repeat --hold --heat --psu --leds --resize --state\n"
+	             "          --ring --clock --construct (on its own: the first constructor in the process)\n"
 			             "          no GL: --chain-law --motion-law --cues --names\n"
 			             "          --negative   --bench\n"
 			             "  --offline         the checks and negative controls that need no GL context (CI)\n" );
@@ -2246,6 +2690,13 @@ int main( int argc, char** argv )
 			clipPath = argv[ ++i ];
 		else if( argument == "--moving" )
 			moving = true;
+		//`--repeat N` (a number follows) is the draws per frame; `--repeat`
+		//alone, or before another flag, is the Repeat Tiles check.
+		else if( argument == "--repeat" && hasNext && std::strspn( argv[ i + 1 ], "0123456789" ) == std::strlen( argv[ i + 1 ] )
+		         && argv[ i + 1 ][ 0 ] != '\0' )
+			g_repeat = std::atoi( argv[ ++i ] );
+		else if( argument == "--ms" )
+			g_millis = true;
 		else if( argument == "--pipe" )
 			mode = "pipe";
 		else if( argument == "--film" && hasNext )
@@ -2276,9 +2727,9 @@ int main( int argc, char** argv )
 			return 2;
 		}
 	}
-	if( width <= 0 || height <= 0 || !( fps > 0.0 ) )
+	if( width <= 0 || height <= 0 || !( fps > 0.0 ) || g_repeat < 1 )
 	{
-		std::fprintf( stderr, "--size and --fps must be positive\n" );
+		std::fprintf( stderr, "--size, --fps and --repeat must be positive\n" );
 		return 2;
 	}
 	//A check given --size runs at that raster alone (the software pass).

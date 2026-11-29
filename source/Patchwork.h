@@ -53,6 +53,11 @@ public:
 	/// The offline harness DECLARES its clock unit rather than leaving the
 	/// vote to infer one from a synthetic clock.
 	void SetClockScaleForTest( double scale );
+	/// Stand in for the steady wall clock: `seconds` from now on, or the real
+	/// one again when negative. The harness renders as fast as the GPU
+	/// allows, so the vote and the hand-over to the host's clock can only be
+	/// checked against a wall clock it chooses (`pwtest --clock`, `--ms`).
+	void SetWallForTest( double seconds );
 	/// Negative-control hooks: `shaders::Hook` bits for the GLSL, and the
 	/// CPU's own two. All zero in a shipped instance.
 	void SetHooksForTest( int glslHooks );
@@ -87,8 +92,16 @@ public:
 	}
 
 private:
-	/// The host's clock in seconds, whatever unit it arrived in.
-	double nowSeconds();
+	/// One draw's reading of the clock.
+	struct Tick
+	{
+		double now = 0.0;   ///< seconds, on the host's clock once its unit is known
+		double dt  = 0.0;   ///< what this frame advances the heat, the motion and the hiccup by
+		bool repeat = false;///< the instant already drawn, drawn again
+	};
+	/// The host's clock in seconds, whatever unit it arrived in; dt; and
+	/// whether this draw is a repeat. See Patchwork.cpp.
+	Tick tick();
 
 	bool ensureRing( int ledsW, int ledsH, int depth );
 	void releaseRing();
@@ -101,10 +114,14 @@ private:
 	patchwork::PassBuffer holdPass[ 2 ]; ///< LED res: what each card last received
 	patchwork::PassBuffer statePass[ 2 ];///< tile res: heat, hiccup, mean drive
 	patchwork::PassBuffer panelPass;     ///< LED res: what each LED emits
-	int holdIndex  = 0;
+	int holdIndex  = 0;///< written this instant
 	int stateIndex = 0;
-	bool holdValid  = false;
+	int holdRead   = 1;///< read this instant: the last instant's
+	int stateRead  = 1;
+	bool holdValid  = false;///< holdPass[ holdIndex ] holds a frame
 	bool stateValid = false;
+	bool holdReadValid  = false;///< holdPass[ holdRead ] does, as of this instant
+	bool stateReadValid = false;
 
 	/// The ring of past walls, a 2D array texture, one layer per frame.
 	GLuint ringTexture = 0, ringFBO = 0;
@@ -115,6 +132,8 @@ private:
 	int ringW = 0, ringH = 0, ringDepth = 0;
 	int ringWrite  = 0;
 	int ringFilled = 0;
+	/// Frames since both delays went down with the ring still held.
+	int ringIdleFrames = 0;
 
 	patchwork::wall::Layout layout;
 	patchwork::wall::RepeatMotion motion;
@@ -124,11 +143,15 @@ private:
 	bool hostTimeSeen   = false;
 	double clockScale   = 0.0;///< 0 until decided; then 1.0 or 0.001
 	double wallStart    = -1.0;
-	double lastWallTime = -1.0;
-	double lastRawTime  = -1.0;
+	double wallOverride = -1.0;///< the harness's wall clock, or -1
+	double lastWallTime = -1.0;///< the wall at the last frame (not repeat)
+	double lastRawTime  = -1.0;///< the host's reading at the last frame
 	int secondsVotes    = 0;
 	int millisVotes     = 0;
 	double lastNow      = -1.0;
+	double lastDt       = 0.0;
+	bool lastFromHost   = false;
+	int repeatRun       = 0;
 	int clockFrames     = 0;
 
 	//--- test hooks ----------------------------------------------------------

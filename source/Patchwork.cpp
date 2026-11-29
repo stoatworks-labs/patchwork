@@ -1,5 +1,7 @@
 #include "Patchwork.h"
 
+#include "ArenaPresets.h"
+
 #include "Diag.h"
 #include "GLState.h"
 #include "Shaders.h"
@@ -37,6 +39,18 @@ constexpr int kClockVotes = 4;
 /// a hundred tiles of repeat motion, into one frame.
 constexpr double kMaxFrameDelta = 0.25;
 
+/// A draw whose host time moved by less than this is the same instant drawn
+/// again, not a new frame: Resolume draws one instant for its preview, its
+/// output and a thumbnail. Half a millisecond is 2000 fps.
+constexpr double kRepeatSeconds = 0.0005;
+
+/// More repeats in a row than any host draws one instant for. Past this the
+/// clock has stopped, and every draw counts as a frame again.
+constexpr int kMaxRepeats = 8;
+
+/// Frames the ring of past walls outlives both delays: two seconds at 60.
+constexpr int kRingGraceFrames = 120;
+
 /// Wall clock, for hosts that never call SetTime.
 double wallSeconds()
 {
@@ -63,6 +77,18 @@ void setInt2( FFGLShader& shader, const char* name, int x, int y )
 } // namespace
 
 //---------------------------------------------------------------------------
+namespace
+{
+// The preset installer logs once, from the first constructor in Resolume, which
+// can come before InitGL has opened the log: open it here (idempotent, and
+// mkdir(2) rather than a shell) rather than lose the line.
+void presetLog( const std::string& message )
+{
+	patchwork::diag::init();
+	patchwork::diag::info( message );
+}
+} // namespace
+
 Patchwork::Patchwork()
 {
 	SetMinInputs( 1 );
@@ -114,12 +140,28 @@ Patchwork::Patchwork()
 
 	FFGLLog::LogToHost( "Created Patchwork effect" );
 
-	diag::init();
+	//No diag::init() here. A constructor has to take microseconds: Arena
+	//constructs a plugin on one thread while it deinitialises another, and a
+	//slow one is deleted mid-instantiate. The log folder is made in InitGL
+	//(`pwtest --construct`).
+
+	// Resolume's own preset menu: write the bundled presets into its preset
+	// folder before Arena reads it. Once per process; nothing outside Resolume.
+	stoatworks::arena_presets::installBundled( &presetLog );
 }
 
 //---------------------------------------------------------------------------
 FFResult Patchwork::InitGL( const FFGLViewportStruct* vp )
 {
+	//The log, the first time any instance gets a context. Not in the
+	//constructor: see there.
+	diag::init();
+
+	//The host's GL state, given back on load as on every draw: the quad's
+	//scoped bindings leave no vertex array and no array buffer, the empty
+	//ring no array texture. See GLState.h.
+	const HostGLState hostState;
+
 	diag::info( std::string( "GL vendor=" ) + glStringOrUnknown( GL_VENDOR ) + " renderer=" + glStringOrUnknown( GL_RENDERER )
 	            + " version=" + glStringOrUnknown( GL_VERSION ) );
 
@@ -166,7 +208,7 @@ FFResult Patchwork::InitGL( const FFGLViewportStruct* vp )
 	glTexParameteri( GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_NEAREST );
 	glBindTexture( GL_TEXTURE_2D_ARRAY, 0 );
 
-	holdValid = stateValid = false;
+	holdValid = stateValid = holdReadValid = stateReadValid = false;
 	diag::info( "initialised" );
 	return CFFGLPlugin::InitGL( vp );
 }
@@ -178,40 +220,94 @@ FFResult Patchwork::SetTime( double time )
 	return CFFGLPlugin::SetTime( time );
 }
 
-//The unit voting is readout's, by way of pitch, unchanged: the ratio of the
-//host's clock delta to a steady clock's names the unit outright, and nothing
-//plausible sits between 1 and 1000.
-double Patchwork::nowSeconds()
+//The unit voting is readout's, by way of pitch: the ratio of the host's clock
+//delta to a steady clock's names the unit outright, and nothing plausible
+//sits between 1 and 1000. Until it is settled the wall clock runs: wrong in
+//origin, right in rate.
+//
+//The guards, in order:
+//  - a REPEAT (the same instant drawn again for the preview, the output, a
+//    thumbnail -- Resolume draws each two or more times with SetTime
+//    repeating the same time) is a draw whose host time moved by less than
+//    kRepeatSeconds. It returns the instant's own reading, dt included, and
+//    moves nothing: not the vote, not lastNow. More than kMaxRepeats in a row
+//    is a host clock that has stopped, and every draw counts again (dt 0).
+//    Before this, every call was a frame: the ring took a layer and the frame
+//    counter a count per DRAW, so under Resolume a cut rippled down the chain
+//    two or three hops a frame, and a tripped supply's one lit frame was
+//    tripped again by the second draw of the same instant;
+//  - dt is bounded at kMaxFrameDelta, and 0 for a step backwards;
+//  - the frame the vote settles on hands over from the wall clock to the
+//    host's, and steps by its own time on the clock that was running -- the
+//    wall's. A step taken ACROSS the two clocks is the difference of two
+//    unrelated origins: Resolume's clock is ~5e8 ms, so it was always the
+//    0.25 s bound, a quarter second of heat, hiccup and repeat motion dumped
+//    into the fifth frame. `pwtest --clock`.
+Patchwork::Tick Patchwork::tick()
 {
-	const double wallNow = wallSeconds();
+	const double wallNow = wallOverride >= 0.0 ? wallOverride : wallSeconds();
 	if( wallStart < 0.0 )
 		wallStart = wallNow;
 
-	if( !hostTimeSeen || hostTime < 0.0 )
-		return wallNow - wallStart;
-
-	const double raw = hostTime;
-
-	if( clockScale == 0.0 && lastRawTime >= 0.0 && lastWallTime >= 0.0 )
+	const bool hostTicks = hostTimeSeen && hostTime >= 0.0;
+	if( lastNow >= 0.0 && hostTicks && lastRawTime >= 0.0 )
 	{
-		const double hostDelta = raw - lastRawTime;
-		const double wallDelta = wallNow - lastWallTime;
-		if( hostDelta > 0.0 && wallDelta >= 0.0005 )
+		//Before the unit is known a millisecond host's frame reads 16.7 "s":
+		//still never a repeat, and its own instant is still 0.
+		const double moved = ( hostTime - lastRawTime ) * ( clockScale != 0.0 ? clockScale : 1.0 );
+		if( moved >= 0.0 && moved < kRepeatSeconds )
 		{
-			const double ratio = hostDelta / wallDelta;
-			if( ratio > 0.1 && ratio < 10.0 )
-				++secondsVotes;
-			else if( ratio > 100.0 && ratio < 10000.0 )
-				++millisVotes;
-
-			if( secondsVotes >= kClockVotes || millisVotes >= kClockVotes )
-				clockScale = millisVotes > secondsVotes ? 0.001 : 1.0;
+			if( repeatRun < kMaxRepeats )
+			{
+				++repeatRun;
+				Tick again;
+				again.now    = lastNow;
+				again.dt     = lastDt;
+				again.repeat = true;
+				return again;
+			}
 		}
+		else
+			repeatRun = 0;
 	}
-	lastRawTime  = raw;
-	lastWallTime = wallNow;
 
-	return clockScale != 0.0 ? raw * clockScale : wallNow - wallStart;
+	if( hostTicks )
+	{
+		const double raw = hostTime;
+		if( clockScale == 0.0 && lastRawTime >= 0.0 && lastWallTime >= 0.0 )
+		{
+			const double hostDelta = raw - lastRawTime;
+			const double wallDelta = wallNow - lastWallTime;
+			if( hostDelta > 0.0 && wallDelta >= 0.0005 )
+			{
+				const double ratio = hostDelta / wallDelta;
+				if( ratio > 0.1 && ratio < 10.0 )
+					++secondsVotes;
+				else if( ratio > 100.0 && ratio < 10000.0 )
+					++millisVotes;
+
+				if( secondsVotes >= kClockVotes || millisVotes >= kClockVotes )
+					clockScale = millisVotes > secondsVotes ? 0.001 : 1.0;
+			}
+		}
+		lastRawTime = raw;
+	}
+
+	const bool fromHost = hostTicks && clockScale != 0.0;
+	Tick frame;
+	frame.now = fromHost ? hostTime * clockScale : wallNow - wallStart;
+	if( lastNow >= 0.0 )
+	{
+		//Within one clock, its own step; at the hand-over, the wall's.
+		const double step = fromHost == lastFromHost ? frame.now - lastNow : wallNow - lastWallTime;
+		if( step > 0.0 )
+			frame.dt = std::min( step, kMaxFrameDelta );
+	}
+	lastWallTime = wallNow;
+	lastNow      = frame.now;
+	lastDt       = frame.dt;
+	lastFromHost = fromHost;
+	return frame;
 }
 
 //---------------------------------------------------------------------------
@@ -221,6 +317,14 @@ bool Patchwork::ensureRing( int ledsW, int ledsH, int depth )
 		return true;
 	releaseRing();
 
+	//glGetError reports the oldest error not yet read, whoever made it: an
+	//error the host left pending read as this allocation failing, and turned
+	//the delays off -- and, the ring then being absent, a 256 MB allocation
+	//was tried again on every frame. Read what is pending first, so the error
+	//below is this allocation's (`pwtest --state`'s dirty host).
+	while( glGetError() != GL_NO_ERROR )
+	{
+	}
 	glGenTextures( 1, &ringTexture );
 	glBindTexture( GL_TEXTURE_2D_ARRAY, ringTexture );
 	glTexImage3D( GL_TEXTURE_2D_ARRAY, 0, GL_RGBA8, ledsW, ledsH, depth, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr );
@@ -252,7 +356,7 @@ void Patchwork::releaseRing()
 		glDeleteTextures( 1, &ringTexture );
 	ringFBO = ringTexture = 0;
 	ringW = ringH = ringDepth = 0;
-	ringWrite = ringFilled = 0;
+	ringWrite = ringFilled = ringIdleFrames = 0;
 }
 
 //---------------------------------------------------------------------------
@@ -269,18 +373,26 @@ FFResult Patchwork::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 	const int height = static_cast< int >( input.Height );
 
 	//The host's state, read before anything of ours changes it, and put back
-	//whichever way out of here it is.
-	ScopedGLState scopedState;
-	const GLint* hostViewport = scopedState.saved.viewport;
+	//whichever way out of here it is. Its viewport is also where the display
+	//pass lands. See GLState.h.
+	const HostGLState hostState;
+	const GLint* hostViewport = hostState.viewport;
 
 	//---------------------------------------------------------------------
 	// The clock. dt is bounded so a stall does not dump seconds of heat or
-	// tiles of repeat motion into one frame.
+	// tiles of repeat motion into one frame. A repeat draw of an instant
+	// already drawn redraws that instant: every pass runs again from the same
+	// past (the ring's layers, the last instant's hold and state) with the
+	// same time, and nothing moves on -- not the ring, the frame counter, the
+	// ping-pongs or the repeat's phase -- so the preview, the output and the
+	// thumbnails of one instant are one picture (`pwtest --repeat 3`).
 	//---------------------------------------------------------------------
-	const double now = nowSeconds();
-	const double dt  = lastNow >= 0.0 && now > lastNow ? std::min( now - lastNow, kMaxFrameDelta ) : 0.0;
-	lastNow          = now;
-	++frameCounter;
+	const Tick clock  = tick();
+	const double now  = clock.now;
+	const double dt   = clock.dt;
+	const bool advance = !clock.repeat;
+	if( advance )
+		++frameCounter;
 	if( ++clockFrames == 60 )
 		diag::info( "host clock at frame 60: raw=" + std::to_string( hostTime ) + " scale=" + std::to_string( clockScale )
 		            + " seconds=" + std::to_string( now ) );
@@ -331,15 +443,29 @@ FFResult Patchwork::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 		return FF_FAIL;
 	}
 	if( ledsChanged && !resizeKeepsState )
-		holdValid = false;
+		holdValid = holdReadValid = false;
 	if( tilesChanged && !resizeKeepsState )
-		stateValid = false;
+		stateValid = stateReadValid = false;
 
-	int ringDepthWanted = 0;
+	//The ring is kept, and written, for kRingGraceFrames after both delays
+	//are down, then released. Releasing it the frame they reached 0 made a
+	//Hop Delay or Lag Tiles driven through 0 -- by audio, an LFO, a cue --
+	//reallocate up to 256 MB every time it came back (4 to 8 ms on this
+	//Mac's GPU) and start its ripple again from an empty ring. While idle the
+	//picture is the same: every delay is 0, and a delay of 0 reads the wall.
+	//Never reallocated idle: a new raster or pitch with both delays down
+	//releases it. `pwtest --ring`.
+	int ringDepthWanted     = 0;
+	const double layerBytes = 4.0 * ledsW * ledsH;
+	const int ringDepthFor  = std::clamp( static_cast< int >( kRingBudgetBytes / layerBytes ), 2, kMaxRing );
 	if( wantRing )
+		ringIdleFrames = 0;
+	else if( advance && ringTexture != 0 )
+		++ringIdleFrames;
+	const bool ringFits = ringTexture != 0 && ringW == ledsW && ringH == ledsH && ringDepth == ringDepthFor;
+	if( wantRing || ( ringFits && ringIdleFrames < kRingGraceFrames ) )
 	{
-		const double layerBytes = 4.0 * ledsW * ledsH;
-		ringDepthWanted         = std::clamp( static_cast< int >( kRingBudgetBytes / layerBytes ), 2, kMaxRing );
+		ringDepthWanted = ringDepthFor;
 		if( !ensureRing( ledsW, ledsH, ringDepthWanted ) )
 		{
 			diag::warn( "could not allocate a ring of " + std::to_string( ringDepthWanted ) + " frames at " + std::to_string( ledsW )
@@ -357,7 +483,8 @@ FFResult Patchwork::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 	// 0.03 s. The repeat's phase is integrated (a change of speed never jumps
 	// the content); the random processes take a slot index and a fraction.
 	//---------------------------------------------------------------------
-	motion.Advance( RepeatSpeedFromParam( params[ PT_REPEAT_SPEED ] ), dt );
+	if( advance )
+		motion.Advance( RepeatSpeedFromParam( params[ PT_REPEAT_SPEED ] ), dt );
 	const int along       = layout.AlongLength();
 	const int lastLength  = layout.Tiles() - ( ( layout.Tiles() - 1 ) / layout.perPort ) * layout.perPort;
 	const int windowFull  = std::min( repeatTiles, layout.perPort );
@@ -433,12 +560,16 @@ FFResult Patchwork::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 	}
 
 	//---------------------------------------------------------------------
-	// 2. The ring: this frame's wall into the next layer.
+	// 2. The ring: this frame's wall into the next layer. A repeat writes the
+	// instant's own layer again -- unless the ring is new and holds nothing.
 	//---------------------------------------------------------------------
 	if( ringActive )
 	{
-		ringWrite = ( ringWrite + 1 ) % ringDepth;
-		ringFilled = std::min( ringFilled + 1, ringDepth );
+		if( advance || ringFilled == 0 )
+		{
+			ringWrite  = ( ringWrite + 1 ) % ringDepth;
+			ringFilled = std::min( ringFilled + 1, ringDepth );
+		}
 		glBindFramebuffer( GL_FRAMEBUFFER, ringFBO );
 		glFramebufferTextureLayer( GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, ringTexture, 0, ringWrite );
 		glViewport( 0, 0, ledsW, ledsH );
@@ -485,17 +616,21 @@ FFResult Patchwork::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 	//---------------------------------------------------------------------
 	// 4. The hold.
 	//---------------------------------------------------------------------
-	const int holdPrev = holdIndex;
-	holdIndex          = 1 - holdIndex;
+	if( advance )
+	{
+		holdRead      = holdIndex;
+		holdIndex     = 1 - holdIndex;
+		holdReadValid = holdValid;
+	}
 	{
 		into( holdPass[ holdIndex ] );
 		ScopedShaderBinding shader( holdShader.GetGLID() );
 		bindUnit( 0, routePass.TextureID() );
-		bindUnit( 1, holdPass[ holdPrev ].TextureID() );
+		bindUnit( 1, holdPass[ holdRead ].TextureID() );
 		setCommon( holdShader );
 		holdShader.Set( "RouteTex", 0 );
 		holdShader.Set( "HoldPrev", 1 );
-		holdShader.Set( "HoldValid", holdValid ? 1 : 0 );
+		holdShader.Set( "HoldValid", holdReadValid ? 1 : 0 );
 		quad.Draw();
 		unbindTextureUnits( 2 );
 	}
@@ -504,18 +639,22 @@ FFResult Patchwork::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 	//---------------------------------------------------------------------
 	// 5. The stats, one texel per tile.
 	//---------------------------------------------------------------------
-	const int statePrev = stateIndex;
-	stateIndex          = 1 - stateIndex;
+	if( advance )
+	{
+		stateRead      = stateIndex;
+		stateIndex     = 1 - stateIndex;
+		stateReadValid = stateValid;
+	}
 	{
 		into( statePass[ stateIndex ] );
 		ScopedShaderBinding shader( statsShader.GetGLID() );
 		bindUnit( 0, routePass.TextureID() );
 		bindUnit( 1, holdPass[ holdIndex ].TextureID() );
-		bindUnit( 2, statePass[ statePrev ].TextureID() );
+		bindUnit( 2, statePass[ stateRead ].TextureID() );
 		setCommon( statsShader );
 		setSignal( statsShader );
 		statsShader.Set( "StatePrev", 2 );
-		statsShader.Set( "StateValid", stateValid ? 1 : 0 );
+		statsShader.Set( "StateValid", stateReadValid ? 1 : 0 );
 		statsShader.Set( "HeatAlpha", static_cast< float >( heatAlpha ) );
 		statsShader.Set( "Dt", static_cast< float >( dt ) );
 		statsShader.Set( "PsuLimit", psuLimit );
@@ -588,6 +727,9 @@ FFResult Patchwork::ProcessOpenGL( ProcessOpenGLStruct* pGL )
 //---------------------------------------------------------------------------
 FFResult Patchwork::DeInitGL()
 {
+	//The host's GL state, given back on unload as on load. See GLState.h.
+	const HostGLState hostState;
+
 	for( FFGLShader* s : { &wallShader, &copyShader, &routeShader, &holdShader, &statsShader, &panelShader, &displayShader } )
 		s->FreeGLResources();
 	quad.Release();
@@ -604,7 +746,7 @@ FFResult Patchwork::DeInitGL()
 		glDeleteTextures( 1, &emptyRing );
 		emptyRing = 0;
 	}
-	holdValid = stateValid = false;
+	holdValid = stateValid = holdReadValid = stateReadValid = false;
 	layout                 = wall::Layout();
 	return FF_SUCCESS;
 }
@@ -651,6 +793,10 @@ FFResult Patchwork::SetTextParameter( unsigned int index, const char* value )
 void Patchwork::SetClockScaleForTest( double scale )
 {
 	clockScale = scale;
+}
+void Patchwork::SetWallForTest( double seconds )
+{
+	wallOverride = seconds;
 }
 void Patchwork::SetHooksForTest( int glslHooks )
 {

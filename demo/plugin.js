@@ -29,10 +29,12 @@
  *   (`IntegerOf`, `OptionIndex`, `ScanGroups`, `ThresholdU32` and every
  *   `...FromParam`), `wall::MakeLayout`, `RepeatMotion` (the phase integrated
  *   per frame, `OffsetLeds` with Random's PCG from Hash.h via `Math.imul`),
- *   `wall::SlotOf`, the ring (its depth, write layer, fill count and what
- *   happens when it cannot be allocated), the hold and state ping-pongs and
- *   their validity flags, the heat's alpha, the 0.27 s restart, the frame
- *   counter and the test pattern's phase. `pwtest --chain-law` and
+ *   `wall::SlotOf`, the ring (its depth, write layer, fill count, its grace
+ *   of 120 frames after both delays are down and what happens when it cannot
+ *   be allocated), the hold and state ping-pongs and their validity flags,
+ *   what a redraw of one instant moves (the plugin's repeat guard), the
+ *   heat's alpha, the 0.27 s restart, the frame counter and the test
+ *   pattern's phase. `pwtest --chain-law` and
  *   `--motion-law` check the C++ and have never heard of this page. It was
  *   compared ONCE with the plugin through `pwtest --pipe` (2026-10-06, see
  *   AGENTS.md): ten settings, 40 frames each, the page on the same clip
@@ -50,18 +52,20 @@
  * is the plugin's: dt is the step since the last frame, bounded at 0.25 s and
  * 0 for a step backwards (Restart) or the first frame.
  *
- * **A redraw with the clock stopped is not a new frame for the ring or the
- * frame counter.** The plugin is called once per host frame, so its ring of
- * past walls and its frame counter move every call. This page also redraws
- * when a control changes under Pause, with its clock standing still; if those
- * redraws wrote the ring, a paused Hop Delay ripple would wash out after a few
- * slider moves and Garbage and Floating zebra would change on every one. So the
- * ring takes a frame, and the counter counts one, only when the clock has moved
- * since the last frame drawn (Play, Step, Restart) — or when the ring has just
- * been allocated and holds nothing. Readout's page made the same choice for its
- * ring. Everything else runs exactly as it would on a host frame with no time
- * passing: the hold and the state still ping-pong, the heat's alpha is 0 and
- * the hiccup timer stands.
+ * **A redraw with the clock stopped is the same instant drawn again**, as in
+ * the plugin. Resolume draws each instant two or more times at one host time
+ * (its preview, its output, a thumbnail), so the plugin takes a draw whose
+ * clock moved by less than half a millisecond for that instant again: every
+ * pass runs from the same past with the instant's own time and dt, the ring
+ * writes the instant's own layer again (or its first, if it holds nothing),
+ * and nothing moves on -- not the ring's write layer, the frame counter, the
+ * hold and state ping-pongs or the repeat's phase. This page redraws when a
+ * control changes under Pause, and that redraw is ported the same way, so a
+ * paused Hop Delay ripple stays put while you move a slider and Garbage and
+ * Floating zebra hold still. One difference: past 8 draws of one instant in a
+ * row the plugin takes its clock to have stopped and counts every draw as a
+ * frame again, and this page's Pause is a known stop, so here a paused redraw
+ * never counts. A frame is Play, Step or Restart moving the clock.
  *
  * **The integer controls are dropdowns.** LED Pitch, Tile W, Tile H, Modules X,
  * Modules Y, Tiles Per Port, Batches, Repeat Tiles, Lag Frames and Fault Seed
@@ -96,6 +100,10 @@ const kMaxRing = 32;
 const kRingBudgetBytes = 256.0 * 1024.0 * 1024.0;
 /** Patchwork.cpp: seconds of host time one frame may advance the clock by. */
 const kMaxFrameDelta = 0.25;
+/** Patchwork.cpp: a draw whose clock moved by less is the same instant again. */
+const kRepeatSeconds = 0.0005;
+/** Patchwork.cpp: frames the ring outlives both delays (two seconds at 60). */
+const kRingGraceFrames = 120;
 
 //===========================================================================
 // Controls.cpp, ported: every host value to the plugin's units.
@@ -518,14 +526,20 @@ function createRenderer(gl, quad) {
     panelPass: new PassBuffer(gl, { filter: 'nearest' }),
     holdIndex: 0,
     stateIndex: 0,
+    holdRead: 1,
+    stateRead: 1,
     holdValid: false,
     stateValid: false,
+    holdReadValid: false,
+    stateReadValid: false,
     ring: new Ring(gl),
+    ringIdleFrames: 0,
     emptyRing: emptyArray(gl),
     layout: EMPTY_LAYOUT,
     motion: new RepeatMotion(),
     frameCounter: 0,
     lastNow: -1.0,
+    lastDt: 0.0,
     stats: null,
     deadUniforms: null,
   };
@@ -561,13 +575,19 @@ function createRenderer(gl, quad) {
       //-------------------------------------------------------------------
       // The clock. dt is bounded so a stall does not dump seconds of heat or
       // tiles of repeat motion into one frame; a step backwards is no time.
+      // A draw whose clock has not moved (a paused redraw) redraws that
+      // instant, as the plugin's repeat guard does: every pass runs again from
+      // the same past with the instant's own time and dt, and nothing moves
+      // on -- not the ring, the frame counter, the ping-pongs or the repeat's
+      // phase. Unlike the plugin, never more than 8 in a row (see the header).
       //-------------------------------------------------------------------
-      const now = time;
-      const dt = st.lastNow >= 0.0 && now > st.lastNow ? Math.min(now - st.lastNow, kMaxFrameDelta) : 0.0;
-      // See the header: the ring and the counter move with the clock only.
-      const clockMoved = st.lastNow < 0.0 || now !== st.lastNow;
+      const moved = time - st.lastNow;
+      const advance = st.lastNow < 0.0 || !(moved >= 0.0 && moved < kRepeatSeconds);
+      const now = advance ? time : st.lastNow;
+      const dt = !advance ? st.lastDt : st.lastNow >= 0.0 && moved > 0.0 ? Math.min(moved, kMaxFrameDelta) : 0.0;
       st.lastNow = now;
-      if (clockMoved) st.frameCounter = (st.frameCounter + 1) >>> 0;
+      st.lastDt = dt;
+      if (advance) st.frameCounter = (st.frameCounter + 1) >>> 0;
 
       //-------------------------------------------------------------------
       // What the controls say.
@@ -606,16 +626,26 @@ function createRenderer(gl, quad) {
       st.panelPass.ensure(ledsW, ledsH, gl.RGBA16F);
       st.statePass[0].ensure(layout.cols, layout.rows, gl.RGBA32F);
       st.statePass[1].ensure(layout.cols, layout.rows, gl.RGBA32F);
-      if (ledsChanged) st.holdValid = false;
-      if (tilesChanged) st.stateValid = false;
+      if (ledsChanged) st.holdValid = st.holdReadValid = false;
+      if (tilesChanged) st.stateValid = st.stateReadValid = false;
 
+      // The ring is kept, and written, for kRingGraceFrames after both delays
+      // are down, then released, so a delay driven through 0 neither
+      // reallocates it nor starts its ripple again from an empty ring. Never
+      // reallocated idle: a new raster or pitch with both delays down
+      // releases it.
       let ringDepthWanted = 0;
-      if (wantRing) {
-        const layerBytes = 4.0 * ledsW * ledsH;
-        ringDepthWanted = clamp(Math.trunc(kRingBudgetBytes / layerBytes), 2, kMaxRing);
+      const layerBytes = 4.0 * ledsW * ledsH;
+      const ringDepthFor = clamp(Math.trunc(kRingBudgetBytes / layerBytes), 2, kMaxRing);
+      if (wantRing) st.ringIdleFrames = 0;
+      else if (advance && st.ring.texture) st.ringIdleFrames += 1;
+      const ringFits = !!st.ring.texture && st.ring.width === ledsW && st.ring.height === ledsH && st.ring.depth === ringDepthFor;
+      if (wantRing || (ringFits && st.ringIdleFrames < kRingGraceFrames)) {
+        ringDepthWanted = ringDepthFor;
         if (!st.ring.ensure(ledsW, ledsH, ringDepthWanted)) ringDepthWanted = 0;
       } else if (st.ring.texture) {
         st.ring.release();
+        st.ringIdleFrames = 0;
       }
       const ringActive = ringDepthWanted > 0;
 
@@ -623,7 +653,7 @@ function createRenderer(gl, quad) {
       // The time, reduced in double: the repeat's phase integrated, the
       // random processes as a slot and a fraction.
       //-------------------------------------------------------------------
-      st.motion.Advance(RepeatSpeedFromParam(host('repeatSpeed')), dt);
+      if (advance) st.motion.Advance(RepeatSpeedFromParam(host('repeatSpeed')), dt);
       const along = AlongLength(layout);
       const tiles = TilesOf(layout);
       const lastLength = tiles - Math.trunc((tiles - 1) / layout.perPort) * layout.perPort;
@@ -696,13 +726,16 @@ function createRenderer(gl, quad) {
       }
 
       //-------------------------------------------------------------------
-      // 2. The ring: this frame's wall into the next layer -- when the clock
-      // has moved, or the ring is new and holds nothing (see the header).
+      // 2. The ring: this frame's wall into the next layer. A redraw writes
+      // the instant's own layer again -- unless the ring is new and holds
+      // nothing.
       //-------------------------------------------------------------------
       const ring = st.ring;
-      if (ringActive && (clockMoved || ring.filled === 0)) {
-        ring.write = (ring.write + 1) % ring.depth;
-        ring.filled = Math.min(ring.filled + 1, ring.depth);
+      if (ringActive) {
+        if (advance || ring.filled === 0) {
+          ring.write = (ring.write + 1) % ring.depth;
+          ring.filled = Math.min(ring.filled + 1, ring.depth);
+        }
         gl.bindFramebuffer(gl.FRAMEBUFFER, ring.fbo);
         gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, ring.texture, 0, ring.write);
         gl.viewport(0, 0, ledsW, ledsH);
@@ -749,17 +782,20 @@ function createRenderer(gl, quad) {
       //-------------------------------------------------------------------
       // 4. The hold.
       //-------------------------------------------------------------------
-      const holdPrev = st.holdIndex;
-      st.holdIndex = 1 - st.holdIndex;
+      if (advance) {
+        st.holdRead = st.holdIndex;
+        st.holdIndex = 1 - st.holdIndex;
+        st.holdReadValid = st.holdValid;
+      }
       {
         into(st.holdPass[st.holdIndex]);
         const s = programs.hold.use();
         bindTexture(gl, 0, st.routePass.texture);
-        bindTexture(gl, 1, st.holdPass[holdPrev].texture);
+        bindTexture(gl, 1, st.holdPass[st.holdRead].texture);
         setCommon(s);
         s.set('RouteTex', 0);
         s.set('HoldPrev', 1);
-        s.set('HoldValid', st.holdValid ? 1 : 0);
+        s.set('HoldValid', st.holdReadValid ? 1 : 0);
         quad.draw();
         unbindTextureUnits(2);
       }
@@ -768,18 +804,21 @@ function createRenderer(gl, quad) {
       //-------------------------------------------------------------------
       // 5. The stats, one texel per tile.
       //-------------------------------------------------------------------
-      const statePrev = st.stateIndex;
-      st.stateIndex = 1 - st.stateIndex;
+      if (advance) {
+        st.stateRead = st.stateIndex;
+        st.stateIndex = 1 - st.stateIndex;
+        st.stateReadValid = st.stateValid;
+      }
       {
         into(st.statePass[st.stateIndex]);
         const s = programs.stats.use();
         bindTexture(gl, 0, st.routePass.texture);
         bindTexture(gl, 1, st.holdPass[st.holdIndex].texture);
-        bindTexture(gl, 2, st.statePass[statePrev].texture);
+        bindTexture(gl, 2, st.statePass[st.stateRead].texture);
         setCommon(s);
         setSignal(s);
         s.set('StatePrev', 2);
-        s.set('StateValid', st.stateValid ? 1 : 0);
+        s.set('StateValid', st.stateReadValid ? 1 : 0);
         s.set('HeatAlpha', heatAlpha);
         s.set('Dt', dt);
         s.set('PsuLimit', psuLimit);
@@ -1027,13 +1066,13 @@ const mounted = mountDemo({
   },
 
   differences: [
-    'The CPU half is a PORT, not the plugin’s code, and nothing checks it but a reader. Controls.cpp’s table and every conversion (IntegerOf, OptionIndex, the scan groups, ThresholdU32 and each control’s FromParam), wall::MakeLayout, the repeat’s motion (its phase integrated frame by frame, the offset in LEDs for Hold, Step, Scroll, Ping-Pong and Random with Random’s PCG, reduced twice for a full and a last chain), wall::SlotOf for the dropouts, the flicker and the intermittent connector, the ring of past walls (its depth, write layer and fill), the hold and state ping-pongs and their validity flags, the heat’s one-pole alpha, the 0.27 s restart, the frame counter and the test pattern’s phase are translated to JavaScript from Controls.cpp, Wall.cpp, Hash.h and Patchwork::ProcessOpenGL. The repository’s pwtest --chain-law and --motion-law check the C++ and have never heard of this page. When it was written it was compared once against the plugin itself: this page driven headlessly (Chrome, on an Apple GPU), its first frame at 0 s and then one Step of 1/60 s at a time, against the repository’s pwtest --pipe on the same clip frames at 640 × 360, 40 frames each of ten settings — the defaults; the repeat scrolling at two speeds, Random on a column snake from the bottom right, and Ping-Pong over chains of 11 with a shorter last chain; a break under Hold with fast dropouts; a break under Garbage with floating zebra; Hop Delay with late cards; Hiccup with the heat up; and 27 controls moved at once. Nine came out identical byte for byte, the tenth differed in 2 of 9.2 million pixels by one level, and seven deliberate one-line mistakes in the port each showed up. That comparison does not run again.',
+    'The CPU half is a PORT, not the plugin’s code, and nothing checks it but a reader. Controls.cpp’s table and every conversion (IntegerOf, OptionIndex, the scan groups, ThresholdU32 and each control’s FromParam), wall::MakeLayout, the repeat’s motion (its phase integrated frame by frame, the offset in LEDs for Hold, Step, Scroll, Ping-Pong and Random with Random’s PCG, reduced twice for a full and a last chain), wall::SlotOf for the dropouts, the flicker and the intermittent connector, the ring of past walls (its depth, write layer and fill, and the 120 frames it is kept after both delays are down), the hold and state ping-pongs and their validity flags, what a redraw of one instant moves, the heat’s one-pole alpha, the 0.27 s restart, the frame counter and the test pattern’s phase are translated to JavaScript from Controls.cpp, Wall.cpp, Hash.h and Patchwork::ProcessOpenGL. The repository’s pwtest --chain-law and --motion-law check the C++ and have never heard of this page. When it was written it was compared once against the plugin itself: this page driven headlessly (Chrome, on an Apple GPU), its first frame at 0 s and then one Step of 1/60 s at a time, against the repository’s pwtest --pipe on the same clip frames at 640 × 360, 40 frames each of ten settings — the defaults; the repeat scrolling at two speeds, Random on a column snake from the bottom right, and Ping-Pong over chains of 11 with a shorter last chain; a break under Hold with fast dropouts; a break under Garbage with floating zebra; Hop Delay with late cards; Hiccup with the heat up; and 27 controls moved at once. Nine came out identical byte for byte, the tenth differed in 2 of 9.2 million pixels by one level, and seven deliberate one-line mistakes in the port each showed up. That comparison does not run again.',
     'The GPU half is not a port: the wall, copy, route, hold, stats, panel and display passes are the plugin’s own GLSL, joined in the order the plugin’s Assemble() joins them, into buffers of the plugin’s formats (RGBA16F at LED resolution, an RGBA32F texel per cabinet, an RGBA8 array texture of past walls). demo/tools/check_shaders.py fails the repository’s verify script if a character of them, or that order, drifts.',
     'The frames are this page’s, at your display’s refresh rate, not a composition’s frame rate. Hop Delay and Lag Frames count frames, so on a 120 Hz display a ripple crosses the wall in half the seconds it would in a 60 fps composition. The kit’s clock also caps a frame at a tenth of a second, so the plugin’s own quarter-second bound on a frame, ported, never comes into play.',
     'The clock is the page’s, in seconds. The plugin votes on whether the host counts in seconds or milliseconds; a browser’s unit is known, so that half is absent. Restart steps the clock back to 0, which the plugin takes as no time passing: dropouts, flicker and the intermittent connector replay their slots from 0 and the test pattern’s colour starts again at red, while the heat, the hiccup, the hold, the ring and the repeat’s phase carry on.',
-    'With the page paused, moving a control redraws the frame, and that redraw does not count as a new frame for the ring or the frame counter, as the plugin would count every frame a host draws. So a paused ripple stays put while you move controls, and Garbage and Floating zebra hold still; a host calls the plugin for every frame it draws, so there its ring and its frame counter never stand still. The hold, the heat and the hiccup run as the plugin’s would with no time passing.',
+    'With the page paused, moving a control redraws the frame, and that redraw is the same instant drawn again, as the plugin takes Resolume’s repeated draws of one instant (its preview, its output, a thumbnail): the ring, the frame counter, the hold, the heat, the hiccup and the repeat’s phase do not move on. So a paused ripple stays put while you move controls, and Garbage and Floating zebra hold still. The plugin stops treating a draw as a repeat after 8 in a row, taking its clock to have stopped; this page’s Pause never counts a redraw as a frame.',
     'The integer controls are dropdowns. LED Pitch, Tile W, Tile H, Modules X, Modules Y, Tiles Per Port, Batches, Repeat Tiles, Lag Frames and Fault Seed are FF_TYPE_INTEGER in the plugin, which a host shows as a number to type; the kit has no integer control, so each is a dropdown of every value in the plugin’s own range. A shared link carries the dropdown’s index, which is the value minus the range’s minimum (LED Pitch 2 is index 1).',
-    'The ring of past walls is the plugin’s: RGBA8, as deep as 32 frames fit in 256 MB, allocated only while Hop Delay or Lag Tiles is up. At LED Pitch 1 and 1920 × 1080 that is a 265 MB texture, which a browser may refuse; the plugin then turns the delays off and so does this page, and the line under the picture says so. The ring fills at this page’s frame rate.',
+    'The ring of past walls is the plugin’s: RGBA8, as deep as 32 frames fit in 256 MB, allocated while Hop Delay or Lag Tiles is up and kept for 120 frames after both are down, so a delay driven through 0 does not start again from an empty ring. At LED Pitch 1 and 1920 × 1080 that is a 265 MB texture, which a browser may refuse; the plugin then turns the delays off and so does this page, and the line under the picture says so. The ring fills at this page’s frame rate.',
     'Still clips show nothing of Hop Delay, Lag or Lost Signal’s Hold: a late copy of a still picture is the same picture. The synthetic scene and the lights on black move; the colour bars and the ramps do not. Resolume’s own clips are DXV, which may carry alpha; the kit’s clips here are premultiplied.',
     'The presets are this page’s own combinations, after the user guide’s “Start here”. The plugin ships no presets; every value is a real control at a real position.',
     'The plugin has no audio input, so nothing is missing there. The About block — buttons that open a browser — is not on the panel.',

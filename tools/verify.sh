@@ -173,9 +173,11 @@ fi
 #---------------------------------------------------------------------------
 step "Checks (this Mac's GPU, 1280x720 and 320x180)"
 #---------------------------------------------------------------------------
-# Every claim the README makes, in the order the README makes them.
-CHECKS="identity tiles batches zebra chain repeat hold heat psu leds resize state"
-for check in $CHECKS chain-law motion-law cues names; do
+# Every claim the README makes, in the order the README makes them. Each runs
+# in a process of its own, which --construct needs: it times the FIRST
+# constructor in the process.
+CHECKS="identity tiles batches zebra chain repeat hold heat psu leds resize state construct"
+for check in $CHECKS ring clock chain-law motion-law cues names; do
 	if out=$( "$PWTEST" --$check 2>&1 ); then
 		printf '   ok   pwtest --%s: %s checks\n' "$check" "$( printf '%s\n' "$out" | grep -c '^  ok' )"
 	else
@@ -189,7 +191,8 @@ step "Software renderer (CI's, at 320x180)"
 #---------------------------------------------------------------------------
 # The same checks on Apple's software renderer, which is what a GPU-less CI
 # runner falls back to, and where a check that only holds on this GPU is found
-# before CI finds it.
+# before CI finds it. Not --ring or --clock: the clock and the ring's keeping
+# are the CPU's, and there they take 40 s each.
 for check in $CHECKS; do
 	if out=$( PWTEST_RENDERER=software "$PWTEST" --$check --size 320x180 2>&1 ); then
 		printf '   ok   pwtest --%s (software): %s checks\n' "$check" "$( printf '%s\n' "$out" | grep -c '^  ok' )"
@@ -198,6 +201,60 @@ for check in $CHECKS; do
 		fail "pwtest --$check on the software renderer -- run: PWTEST_RENDERER=software $PWTEST --$check --size 320x180"
 	fi
 done
+
+#---------------------------------------------------------------------------
+step "Resolume's clock: milliseconds, the unit undeclared, every instant drawn three times"
+#---------------------------------------------------------------------------
+# The checks with state across frames, again on the clock Resolume gives a
+# plugin: SetTime in milliseconds from ~5e8, left to the plugin's vote, and
+# each instant drawn for the preview, the output and a thumbnail. A plugin
+# that counted draws as frames rippled a cut three hops a frame here and never
+# showed a restarted supply's lit frame; one that stepped across the two
+# clocks at the hand-over put a quarter second into the heat.
+for check in chain repeat hold heat psu resize ring; do
+	if out=$( "$PWTEST" --$check --ms --repeat 3 2>&1 ); then
+		printf '   ok   pwtest --%s --ms --repeat 3: %s checks\n' "$check" "$( printf '%s\n' "$out" | grep -c '^  ok' )"
+	else
+		printf '%s\n' "$out" | grep -E 'FAIL' | sed 's/^/      /'
+		fail "pwtest --$check --ms --repeat 3"
+	fi
+done
+
+#---------------------------------------------------------------------------
+step "Repeat draws: every instant once, then three times, byte for byte"
+#---------------------------------------------------------------------------
+# What the host shows must not depend on how many times it draws an instant:
+# the moving card through the ring (Hop Delay, Lag), the frame counter
+# (Garbage, Floating zebra), the state (Hiccup, heat), the repeat's phase and
+# the hold, 40 frames each, once and with every frame drawn three times at the
+# same host time, and once more on Resolume's clock with all of it at once.
+repeat_out=$( mktemp -d )
+repeat_bad=0
+repeat_case() {
+	local name="$1"; shift
+	"$PWTEST" --film 40 --moving --size 320x180 "$@" --repeat 1 > "$repeat_out/once" 2>/dev/null || fail "--film --repeat 1 ($name)"
+	"$PWTEST" --film 40 --moving --size 320x180 "$@" --repeat 3 > "$repeat_out/thrice" 2>/dev/null || fail "--film --repeat 3 ($name)"
+	if cmp -s "$repeat_out/once" "$repeat_out/thrice"; then
+		printf '   ok   %s\n' "$name"
+	else
+		# cmp exits 1 on a difference: under pipefail, kept out of set -e.
+		cmp -l "$repeat_out/once" "$repeat_out/thrice" > "$repeat_out/diff" || true
+		local first
+		first=$( awk 'NR == 1 { print $1 }' "$repeat_out/diff" )
+		printf '   FAIL %s: %s bytes differ, the first in frame %d\n' "$name" \
+			"$( wc -l < "$repeat_out/diff" | tr -d ' ' )" $(( ( ${first:-1} - 1 ) / ( 320 * 180 * 4 ) ))
+		repeat_bad=$(( repeat_bad + 1 ))
+	fi
+}
+repeat_case "Hop Delay and Lag Tiles" --set "Hop Delay=0.5" --set "Lag Tiles=0.3" --set "Dropouts=0"
+repeat_case "Garbage under a break, Floating zebra" --set "Chain Break=1" --set "Lost Signal=Garbage" --set "Zebra=1" --set "Zebra Mode=Floating"
+repeat_case "Hiccup and heat" --set "PSU Limit=0.3" --set "PSU Mode=Hiccup" --set "Heat=1" --set "Heat Time=0.1"
+repeat_case "the repeat scrolling" --set "Repeat Tiles=3" --set "Repeat Speed=0.8" --set "Repeat From=0.45"
+repeat_case "dropouts under Hold" --set "Dropouts=0.3" --set "Dropout Time=0.2" --set "Lost Signal=Hold"
+repeat_case "all of it, on Resolume's clock (--ms)" --ms --set "Hop Delay=0.5" --set "Lag Tiles=0.3" --set "PSU Limit=0.3" \
+	--set "PSU Mode=Hiccup" --set "Heat=1" --set "Repeat Tiles=3" --set "Lost Signal=Garbage" --set "Chain Break=1" --set "Zebra Mode=Floating"
+rm -rf "$repeat_out"
+[[ "$repeat_bad" -eq 0 ]] || fail "$repeat_bad of 6 settings differ between one draw an instant and three"
 
 #---------------------------------------------------------------------------
 step "Offline (what CI runs)"
@@ -273,6 +330,23 @@ step "Dead controls"
 #---------------------------------------------------------------------------
 # The only thing that catches a uniform whose name does not match the C++.
 python3 tools/sweep.py --build "$BUILD" || fail "a dead control"
+
+#---------------------------------------------------------------------------
+step "Arena presets"
+#---------------------------------------------------------------------------
+# The XML compiled into both plugins (presets/arena/**.xml) must be what
+# presets/arena.json says, built by the fleet kit in
+# stoatworks-backend/resolume-presets. The kit lives outside this repo, so a
+# machine without the backend checkout skips the check.
+KIT="${ARENA_PRESETS_KIT:-$HOME/Projects/infrastructure/stoatworks-backend/resolume-presets/arena_presets.py}"
+if [[ ! -f "$KIT" ]]; then
+	printf '   skipped: no kit at %s -- presets/arena/**.xml is UNCHECKED\n' "$KIT"
+elif python3 "$KIT" build . --check >/dev/null 2>&1; then
+	printf '   ok   presets/arena/**.xml agrees with presets/arena.json\n'
+else
+	fail "presets/arena/**.xml is stale: run $KIT build ."
+fi
+
 
 #---------------------------------------------------------------------------
 step "Cost"

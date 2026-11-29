@@ -7,6 +7,9 @@
 
 #if defined( _WIN32 )
 	#include <windows.h>
+#else
+	#include <sys/stat.h>
+	#include <sys/types.h>
 #endif
 
 namespace patchwork::diag
@@ -67,8 +70,16 @@ void createDirectories( const std::string& path )
 	}
 	CreateDirectoryA( path.c_str(), nullptr );
 #else
-	std::string command = "mkdir -p '" + path + "'";
-	(void)std::system( command.c_str() );
+	//mkdir(2) per component, not `std::system( "mkdir -p '...'" )`: a shell
+	//costs milliseconds inside the host, and a quote in $HOME broke it.
+	std::string partial;
+	for( size_t i = 0; i <= path.size(); ++i )
+	{
+		if( i == path.size() || ( path[ i ] == '/' && i > 0 ) )
+			(void)::mkdir( partial.c_str(), 0755 );
+		if( i < path.size() )
+			partial += path[ i ];
+	}
 #endif
 }
 

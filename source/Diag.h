@@ -35,7 +35,11 @@
 namespace patchwork::diag
 {
 
-/// Open the log file and record the plugin build, once per process.
+/// Make the log folder and record the plugin build, once per process. Called
+/// from InitGL, never from the constructor: a constructor has to take
+/// microseconds (Arena 7.29 constructs one instance on a thread while it
+/// deinitialises another, and a slow one is deleted mid-instantiate), and a
+/// line logged before init() is dropped rather than written anywhere.
 void init();
 
 void info( const std::string& message );

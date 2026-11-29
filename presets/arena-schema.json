@@ -1,0 +1,369 @@
+{
+  "SW Patchwork": {
+    "uid": "PW01",
+    "kind": "effect",
+    "harvested_from": "Arena 7.29.0",
+    "params": [
+      {
+        "name": "Opacity",
+        "type": "kept"
+      },
+      {
+        "name": "LED Pitch",
+        "type": "kept"
+      },
+      {
+        "name": "Fill",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 1.0
+      },
+      {
+        "name": "Tile W",
+        "type": "kept"
+      },
+      {
+        "name": "Tile H",
+        "type": "kept"
+      },
+      {
+        "name": "Modules X",
+        "type": "kept"
+      },
+      {
+        "name": "Modules Y",
+        "type": "kept"
+      },
+      {
+        "name": "Scan",
+        "type": "kept"
+      },
+      {
+        "name": "Route",
+        "type": "kept"
+      },
+      {
+        "name": "Start Corner",
+        "type": "kept"
+      },
+      {
+        "name": "Tiles Per Port",
+        "type": "kept"
+      },
+      {
+        "name": "Tile Spread",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.30000001192092896
+      },
+      {
+        "name": "Module Spread",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.15000000596046448
+      },
+      {
+        "name": "Colour Spread",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.30000001192092896
+      },
+      {
+        "name": "Batches",
+        "type": "range",
+        "min": 0.0,
+        "max": 16.0,
+        "default": 0.0
+      },
+      {
+        "name": "Seams",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.30000001192092896
+      },
+      {
+        "name": "Heat",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.0
+      },
+      {
+        "name": "Heat Time",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.5316921472549438
+      },
+      {
+        "name": "Repeat Tiles",
+        "type": "range",
+        "min": 0.0,
+        "max": 64.0,
+        "default": 0.0
+      },
+      {
+        "name": "Repeat From",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.0
+      },
+      {
+        "name": "Repeat Reach",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 1.0
+      },
+      {
+        "name": "Repeat Motion",
+        "type": "choice",
+        "options": [
+          "Hold",
+          "Step",
+          "Scroll",
+          "Ping-Pong",
+          "Random"
+        ],
+        "default": "Scroll",
+        "values": [
+          0.0,
+          1.0,
+          2.0,
+          3.0,
+          4.0
+        ],
+        "default_value": 2.0
+      },
+      {
+        "name": "Repeat Speed",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.6767767071723938
+      },
+      {
+        "name": "Swapped Tiles",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.0
+      },
+      {
+        "name": "Flipped Tiles",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.0
+      },
+      {
+        "name": "Hop Delay",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.0
+      },
+      {
+        "name": "Lag Tiles",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.0
+      },
+      {
+        "name": "Lag Frames",
+        "type": "range",
+        "min": 1.0,
+        "max": 31.0,
+        "default": 4.0
+      },
+      {
+        "name": "Chain Break",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.0
+      },
+      {
+        "name": "Intermittent",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.0
+      },
+      {
+        "name": "Dropouts",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.019999999552965164
+      },
+      {
+        "name": "Dropout Time",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.5
+      },
+      {
+        "name": "Lost Signal",
+        "type": "choice",
+        "options": [
+          "Black",
+          "Hold",
+          "Test Pattern",
+          "Garbage"
+        ],
+        "default": "Black",
+        "values": [
+          0.0,
+          1.0,
+          2.0,
+          3.0
+        ],
+        "default_value": 0.0
+      },
+      {
+        "name": "Dead Tiles",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.019999999552965164
+      },
+      {
+        "name": "Flicker Tiles",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.0
+      },
+      {
+        "name": "Flicker Rate",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.6771752238273621
+      },
+      {
+        "name": "PSU Limit",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 1.0
+      },
+      {
+        "name": "PSU Mode",
+        "type": "choice",
+        "options": [
+          "Dim",
+          "Hiccup"
+        ],
+        "default": "Dim",
+        "values": [
+          0.0,
+          1.0
+        ],
+        "default_value": 0.0
+      },
+      {
+        "name": "Dead Modules",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.0
+      },
+      {
+        "name": "Zebra",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.019999999552965164
+      },
+      {
+        "name": "Zebra Width",
+        "type": "choice",
+        "options": [
+          "Random",
+          "1 Row",
+          "2 Rows",
+          "4 Rows",
+          "8 Rows",
+          "16 Rows"
+        ],
+        "default": "Random",
+        "values": [
+          0.0,
+          1.0,
+          2.0,
+          3.0,
+          4.0,
+          5.0
+        ],
+        "default_value": 0.0
+      },
+      {
+        "name": "Zebra Mode",
+        "type": "choice",
+        "options": [
+          "Stuck",
+          "Floating"
+        ],
+        "default": "Stuck",
+        "values": [
+          0.0,
+          1.0
+        ],
+        "default_value": 0.0
+      },
+      {
+        "name": "Dead Rows",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.019999999552965164
+      },
+      {
+        "name": "Colour Loss",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.019999999552965164
+      },
+      {
+        "name": "Shifted",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.009999999776482582
+      },
+      {
+        "name": "Dead LEDs",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.05000000074505806
+      },
+      {
+        "name": "Stuck LEDs",
+        "type": "range",
+        "min": 0.0,
+        "max": 1.0,
+        "default": 0.029999999329447746
+      },
+      {
+        "name": "Fault Seed",
+        "type": "kept"
+      },
+      {
+        "name": "Mix",
+        "type": "kept"
+      }
+    ]
+  }
+}
