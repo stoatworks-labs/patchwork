@@ -1043,8 +1043,9 @@ const mounted = mountDemo({
 
   params: PARAMS,
 
-  // The user guide's "Start here" walk, as this page's own combinations. The
-  // plugin ships no presets; every value is a real control at a real position.
+  // The user guide's "Start here" walk, as this page's own combinations (the
+  // plugin's six Resolume presets are not these); every value is a real control
+  // at a real position.
   presets: {
     'Every fault off (LED Pitch 1: the clip)': {
       ledPitch: integerIndex('ledPitch', 1), tileSpread: 0, moduleSpread: 0, colourSpread: 0, seams: 0,
@@ -1074,9 +1075,9 @@ const mounted = mountDemo({
     'The integer controls are dropdowns. LED Pitch, Tile W, Tile H, Modules X, Modules Y, Tiles Per Port, Batches, Repeat Tiles, Lag Frames and Fault Seed are FF_TYPE_INTEGER in the plugin, which a host shows as a number to type; the kit has no integer control, so each is a dropdown of every value in the plugin’s own range. A shared link carries the dropdown’s index, which is the value minus the range’s minimum (LED Pitch 2 is index 1).',
     'The ring of past walls is the plugin’s: RGBA8, as deep as 32 frames fit in 256 MB, allocated while Hop Delay or Lag Tiles is up and kept for 120 frames after both are down, so a delay driven through 0 does not start again from an empty ring. At LED Pitch 1 and 1920 × 1080 that is a 265 MB texture, which a browser may refuse; the plugin then turns the delays off and so does this page, and the line under the picture says so. The ring fills at this page’s frame rate.',
     'Still clips show nothing of Hop Delay, Lag or Lost Signal’s Hold: a late copy of a still picture is the same picture. The synthetic scene and the lights on black move; the colour bars and the ramps do not. Resolume’s own clips are DXV, which may carry alpha; the kit’s clips here are premultiplied.',
-    'The presets are this page’s own combinations, after the user guide’s “Start here”. The plugin ships no presets; every value is a real control at a real position.',
+    'The presets are this page’s own combinations, after the user guide’s “Start here”. They are not the six presets the plugin installs in Resolume’s own preset menu; every value is a real control at a real position.',
     'The plugin has no audio input, so nothing is missing there. The About block — buttons that open a browser — is not on the panel.',
-    'Nothing here is measured. The plugin’s harness holds a wall with nothing wrong to the clip byte for byte, a stuck address line to blacking half the rows while the module’s mean light stays put, a cut to arriving one hop per frame in the cable’s exact order for every route, corner and port size, the repeat to the map-offset model byte for byte in every motion, a lost card to the last frame it received, the heat to its one-pole to 1e-7 and a tripped supply to blinking on the frame it should — each with a negative control. That harness, not this page, is the reason to believe the wall. The plugin itself has never been loaded into Resolume on macOS; on Windows it loads, registers and renders in Resolume Arena 7.27.1, on software rendering.',
+    'Nothing here is measured. The plugin’s harness holds a wall with nothing wrong to the clip byte for byte, a stuck address line to blacking half the rows while the module’s mean light stays put, a cut to arriving one hop per frame in the cable’s exact order for every route, corner and port size, the repeat to the map-offset model byte for byte in every motion, a lost card to the last frame it received, the heat to its one-pole to 1e-7 and a tripped supply to blinking on the frame it should — each with a negative control. That harness, not this page, is the reason to believe the wall. In Resolume on macOS the plugin itself has only been driven through Arena’s REST API: v0.1.1 loads in Arena 7.29, and its six presets are listed, recalled exactly and drawn there as stills on a test picture, never watched moving. On Windows, v0.1.0 loads, registers and renders in Resolume Arena 7.27.1, on software rendering.',
   ],
 
   createRenderer: (gl, quad) => {

@@ -5,6 +5,12 @@ Read this before touching the cable (`Wall.{h,cpp}`, `linearIndex`/`tileAt`/
 (`kPanelFragment`), the stats pass or the parameter table (`Controls.cpp`).
 `CLAUDE.md` is the command reference; this is the why.
 
+Public at github.com/stoatworks-labs/patchwork, released at **v0.1.0** on
+2026-10-06. **v0.1.1** adds Arena-native presets (six, *Arena-native presets*
+below) and the fixes under "Resolume's habits, found for v0.1.1" in the traps. On
+macOS Resolume has only driven it through its REST API (the presets);
+v0.1.1 on Windows: WINDOWS_PENDING.
+
 ## The one idea
 
 An LED wall is not one display. It is a few hundred small ones on a daisy chain.
@@ -30,8 +36,10 @@ the other way.
 1. **wall** (RGBA16F): each LED is the box mean of its p x p pixels, by
    `texelFetch`, so the host's padding never enters and at `LED Pitch 1` it is a
    copy. An edge LED averages only the pixels it covers.
-2. **copy** (only while `Hop Delay` or `Lag Tiles` is up): the wall into layer
+2. **copy** (while `Hop Delay` or `Lag Tiles` is up, and from v0.1.1 for
+   `kRingGraceFrames`, 120, frames after both are down): the wall into layer
    `RingWrite` of a `GL_TEXTURE_2D_ARRAY`, RGBA8, depth `min( 32, 256 MB / layer )`.
+   A repeat draw writes the instant's own layer again rather than the next.
 3. **route** (RGBA16F): per destination tile, in order — a crossed cable swaps it
    with its chain neighbour (positions 2k ↔ 2k+1); the processor's map repeat picks
    which chain slot's content it is sent and where along it; a cabinet hung upside
@@ -39,7 +47,10 @@ the other way.
    Delay x pos ) + lag`, clamped to the frames the ring really holds).
 4. **hold** (ping-pong RGBA16F): `lost ? previous hold : route`, so the moment a card
    loses its signal its hold already holds the frame before. Invalid on the first
-   frame and after a reallocation, when it takes the route outright.
+   frame and after a reallocation, when it takes the route outright. A repeat draw
+   does not flip it (or the stats ping-pong): it redraws from the same past
+   (`holdRead` / `stateRead`, `holdReadValid` / `stateReadValid`), so a repeat is
+   idempotent.
 5. **stats** (ping-pong RGBA32F, one texel per TILE): P = the tile's mean drive,
    `(r + g + b) / 3` of what its card puts out (16 x 16 stratified taps: exact on a
    flat field, an estimate on a picture); the heat one-pole `H += (P − H) α`,
@@ -105,8 +116,23 @@ no address lines and no zebra at all. `Floating` redraws v every frame.
 
 ### The time
 
-pitch's (readout's) host-clock unit vote, unchanged. `dt` is bounded at 0.25 s and is
-0 on the first frame. Nothing absolute crosses into GLSL: each random process —
+pitch's (readout's) host-clock unit vote, in `tick()`, which replaced `nowSeconds()`
+in v0.1.1 and returns the instant's time, its `dt` and whether the draw is a repeat.
+Round the vote, the fleet's two guards:
+
+- **The repeat guard.** A draw whose host time moved by less than `kRepeatSeconds`
+  (0.0005 s; raw units until the unit is voted, where a repeat is still exactly 0)
+  is the same instant drawn again. It returns the last instant's time and `dt` and
+  moves nothing: not the vote, the frame counter, the repeat's phase, the ring's
+  write layer and fill, or the hold and stats ping-pongs. More than `kMaxRepeats`
+  (8) in a row is a host clock that has stopped, and every draw counts again.
+- **The switch.** Until four frames agree on the unit the wall clock runs (right in
+  rate, wrong in origin). The frame the vote settles on steps by the wall's own
+  delta, then the host's clock runs; never a step across the two clocks.
+
+`dt` is bounded at 0.25 s and is 0 on the first frame and for a step backwards.
+`SetWallForTest` overrides the wall clock the vote measures against, so `pwtest
+--clock` and `--ms` can pace it with the frames. Nothing absolute crosses into GLSL: each random process —
 dropouts, flicker, the intermittent connector — takes an integer slot base and a
 float fraction reduced in double (`wall::SlotOf`), and adds a per-tile (per-port)
 phase in the shader, so slots do not flip in lockstep. The test pattern's colour is
@@ -143,16 +169,31 @@ phase in the shader, so slots do not flip in lockstep. The test pattern's colour
 - **The ring is RGBA8**, to fit 32 frames in 256 MB: a delayed tile is quantised to
   8 bits where an undelayed one is half float. Depth `min( 32, 256 MB / layer )`, so
   at 4K and `LED Pitch 1` it holds 7 frames and delays clamp there.
+- **The ring outlives both delays by 120 frames** (`kRingGraceFrames`, two seconds
+  at 60; v0.1.1). In v0.1.0 it was released the frame Hop Delay and Lag Tiles
+  were both 0, so a delay driven through 0 by an LFO, audio or a cue reallocated up
+  to 256 MB each time it came back and restarted its ripple from an empty ring
+  (1080p, LED Pitch 1: 5.52 ms that frame against 1.16 steady; 4K: 7.95 against
+  3.88). Kept idle, it is still written, and every delay is 0, so the picture is
+  unchanged. It is never reallocated idle: a new raster or pitch with both delays
+  down releases it, and so does the grace running out, so an unused delay still
+  costs no memory.
 - **Hold and the heat start again on a reallocation** (a new raster, a new LED
   Pitch, a new tile count): what a card last received at another raster means
   nothing at this one. `--resize` holds the plugin to "exactly a fresh instance".
 - **Per-chain repeat.** Each port repeats its own window; with one chain (the
   default) that is the wall.
-- **No audio input** for v0.1.0. Resolume can drive any control from audio or BPM
+- **No audio input** for v0.1.0 or v0.1.1. Resolume can drive any control from audio or BPM
   itself; a beat-locked Step is the obvious addition (Open questions).
 - **StoatworksAbout.h and ATTRIBUTIONS.md are generated** by the backend's
   `sync-about.py` and `sync-attributions.py` since registration (2026-10-06). The guide URL
   added a "User guide" button inside the About block, which is last, so no control moved.
+  The host sees **53** controls: the 48 in `Controls.cpp`'s table and the About block's
+  five (the text line and four buttons), none over 16 characters and none called
+  Opacity. Arena lists 54, its own Opacity first; the fleet gate's expectation counts
+  that one too.
+- **No Preset control.** The six presets in Resolume's own menu (v0.1.1) are
+  Arena-only, and `presets/arena.json` is written by hand (*Arena-native presets*).
 
 ## The traps
 
@@ -199,7 +240,71 @@ mutant was XOR → OR. It is now `1 << k` → `2 << k`, and the table says so.
 
 **Apple's software renderer takes ~9 s per chain configuration** at 320x180 (290 s
 for the first `--chain`). The software pass runs two opposite corners of the four,
-prints the skip, and the cut comes after 22 frames instead of 40.
+prints the skip, and the cut comes after 22 frames instead of 40. `--ring` and
+`--clock` stay off the software pass: what they check is the CPU's, and there they
+take 40 s each.
+
+### Resolume's habits, found for v0.1.1
+
+Each was a real defect, and each has a check that fails on v0.1.0's code (the
+numbers in brackets).
+
+**Every draw was a frame.** Resolume draws each instant two or more times at one
+SetTime (preview, output, thumbnails). `nowSeconds()` had no repeat guard, so the
+ring took a layer and the frame counter a count per DRAW: a cut rippled down the
+chain two or three hops a frame, Garbage and Floating zebra changed per draw, a
+tripped supply's one lit frame was tripped again by the instant's second draw, and
+the preview and the output could differ. **A repeat must leave the ring and every
+ping-pong where it found them**: it redraws from the same past (the last instant's
+hold and state, the ring's layers) and rewrites the same ring layer, so drawing an
+instant again is idempotent. Flipping a ping-pong on a repeat reads the repeat's own
+output as "the frame before". `tick()` carries the fleet guard (*The time*);
+verify.sh's repeat-draws step (4 of 6 settings differed) and `--chain`, `--heat`,
+`--psu` under `--ms --repeat 3` (64, 2 and 4 failures) catch it.
+
+**The clock-switch frame stepped across two clocks.** On the frame the vote settled,
+`dt` was the host's time minus the wall clock's, two unrelated origins: on
+Resolume's ~5e8 ms clock that is always the 0.25 s bound, a quarter second of heat,
+hiccup and repeat motion dumped into the fifth frame. **The switch frame steps by
+the wall's own delta.** `--clock` (repeat phase 0.233 tiles off, heat 0.357 against
+the one-pole's 0.277).
+
+**The ring was freed at 0** (see the decision above). `--ring` (19 of 27 frames after
+a three-frame gap differ from a twin that kept its delays up).
+
+**A GL error the host left pending turned the delays off.** `glGetError` returns the
+oldest unread error, whoever made it; `ensureRing` read a leftover one as its own
+allocation failing, ran with no ring (delays off) and, the ring being absent, tried
+a 256 MB allocation again every frame. **Clear GL errors the host left pending
+before testing an allocation.** `--state`'s dirty host leaves one (ring 0 layers).
+
+**The host's GL state.** The capture this replaced (conway's, via radar) restored the
+viewport, blend, vertex array and active unit only, and every `ffglex::Scoped*`
+resets to 0 on exit, so a draw left the host with no program and no textures on units
+0 to 2; InitGL left no vertex array, no array buffer and no array texture on the
+active unit. **`HostGLState` (`GLState.h`) wraps InitGL, ProcessOpenGL and
+DeInitGL**: saved on entry, blend, depth, scissor and cull off, colour writes on and
+no unpack buffer for the passes, the host's put back on every return. `--state` (38
+items changed on a dirty host, and a different picture).
+
+**The constructor ran a shell.** `diag::init()` ran `std::system( "mkdir -p '…'" )`
+from the constructor: 2,989 µs, and a quote in the path ended the shell's quoting, so
+no folder and no log. Arena 7.29 constructs one instance on a thread while it
+deinitialises another, and a slow constructor is deleted mid-instantiate. **Never
+call `diag::init` from the constructor**: InitGL calls it, and the folder is made by
+mkdir(2), one component at a time. `--construct` must time the process's FIRST
+`Patchwork`, so verify.sh runs it in a process of its own: 21 µs now, against a 1 ms
+bound. The constructor still may touch the disk: inside Arena or Avenue the first
+one calls `installBundled` (the presets), whose logger (`presetLog`) calls
+`diag::init` itself so its line is not lost.
+
+**A bare `--repeat` is the Repeat Tiles check; `--repeat N` is repeat draws.** The
+parser takes `--repeat` followed by a number as the draws per frame, anything else
+as the check. `--chain --repeat 3` is the chain check drawn three times;
+`--repeat 3 --repeat` is the Repeat Tiles check drawn three times.
+
+**Known, not fixed.** A REAL ring or LED-buffer allocation failure (not a host's
+leftover error) retries the allocation, and logs, every frame.
 
 ## Would this hold on another rasteriser, at another raster?
 
@@ -227,6 +332,21 @@ Apple's software renderer (`tools/verify.sh`).
   (0.0009 at 720p, 0.0036 at 180p).
 - `--resize`: byte equality between two instances in ONE context (cross-context
   float equality is GPU-only — honeydew's lesson).
+- `--state` (v0.1.1): every item by name, exact (state is API, not raster); the
+  picture is the default host's, float for float, in one context. Five draws with a
+  new raster at the fourth, so every buffer is allocated on the host's state twice.
+- `--ring` (v0.1.1): float equality of three rigs' panels in one context; 20 tiles at
+  any raster, 32 layers at both rasters. GPU only (40 s on the software renderer).
+- `--clock` (v0.1.1): the repeat's phase is a double on the CPU (1e-6 tiles; measured
+  7.4e-11 on Resolume's clock, 2.7e-13 on seconds), the heat 1e-4 on the RGBA32F
+  state; 320×180 only, two hosts × one and three draws. GPU only, as `--ring`.
+- `--construct` (v0.1.1): wall time against 1 ms (microseconds claimed, a thousand
+  allowed on a loaded machine; the shell cost several); no raster.
+- `--ms --repeat 3` (v0.1.1): `--chain --repeat --hold --heat --psu --resize --ring`,
+  each with its own tolerance unchanged, on the GPU at both rasters.
+- Repeat draws (verify.sh, v0.1.1): `cmp` of two `--film 40 --moving` streams at
+  320×180, once against three times an instant: byte equality in one process each,
+  on one GPU.
 
 ## A check that cannot fail is not a check
 
@@ -241,6 +361,11 @@ Euler for the heat (`--heat`), Dim by the square root (`--psu`), dead LEDs at tw
 the rate (`--leds`), the hold surviving a reallocation (`--resize`), the snake's
 claims made of the raster routes (`--chain-law`), phase from speed x elapsed
 (`--motion-law`), and every cue ramping (`--cues`). All 15 fail.
+
+v0.1.1's checks (`--state`'s dirty host, `--ring`, `--clock`, `--construct`, the
+`--ms --repeat 3` runs and verify.sh's repeat-draws step) have no entry in
+`--negative`. Their negative control is v0.1.0's code, against which each was run and
+each failed (the numbers under "Resolume's habits" in the traps); nothing repeats that.
 
 `tools/mutate.sh` changes one character of the shipped code and requires the named
 check to fail, on a copy of the tree built from scratch:
@@ -267,13 +392,17 @@ the plugin ships, not a copy.
       Wall.{h,cpp}        the cable and the repeat's motion, in integers, no GL
       Hash.h              PCG, the same integer arithmetic as the GLSL
       PassBuffer.{h,cpp}  pitch's FFGLFBO with the colour-texture leak fixed
-      GLState.h           conway's capture/restore of the host's GL state
-      Diag.{h,cpp}        the log file, nothing else
+      GLState.h           the fleet's HostGLState: the host's GL state saved on entry to
+                          InitGL, ProcessOpenGL and DeInitGL and put back on every return
+      Diag.{h,cpp}        the log file, nothing else; init() from InitGL, mkdir(2), no shell
+      ArenaPresets.{h,cpp} the fleet kit's preset installer, vendored (never edit here)
       PluginEntry.cpp     the bundle's own TU and build stamp
       StoatworksAbout*.h  the About block (StoatworksAbout.h generated by sync-about.py)
     tools/
       pwtest/main.cpp     the harness: render, --pipe/--film/--script, every check
       verify.sh           everything; mutate.sh, sweep.py, glslc.sh
+    presets/              arena.json (hand-written), arena-schema.json (harvested), arena/**.xml (built)
+    cmake/ArenaPresets.cmake   compiles presets/arena/ in (vendored by the kit)
     demo/                 the browser demo: plugin.js (the port), shaders.js (generated), vendor/ (the kit)
 
 ## What is genuinely verified, and what is assumed
@@ -292,15 +421,35 @@ tile's mean at the limit; Hiccup blinks with period ceil(R/dt) + 1 at 60 and 50 
 LED fault rates are binomial at their rates; a resize is a fresh start; the host's
 GL state comes back; every control moves the picture.
 
+**Added for v0.1.1** (2026-11-29, same Mac; `tools/verify.sh` green, the oxbow step
+and the "Arena presets" step included, against a fresh universal build): a dirty
+host's GL state comes back item for item through InitGL, five draws with a resize
+and DeInitGL, with the ring allocated and the default host's picture; Hop Delay and
+Lag Tiles through 0 for three frames leave every later frame a kept twin's, and the
+ring is released once the grace runs out; on Resolume's clock and a seconds host,
+the unit left to the vote and each instant drawn three times, the repeat's phase is
+every instant's own time to 7.4e-11 tiles and the heat the one-pole's; the first
+constructor takes 21 µs and makes no folder; chain, repeat, hold, heat, psu, resize
+and ring pass again under `--ms --repeat 3`; six settings drawn once and three times
+an instant are the same byte for byte; the compiled-in preset XML is what
+`presets/arena.json` says. Bench unchanged within noise. **In Arena 7.29 on macOS**,
+through its REST API: the plugin loaded, all six presets are listed and each
+recalls exactly (`arena_presets.py check`), and each was drawn there as a still on
+a test picture (`arena_presets.py shots`). None was checked moving.
+
 **Assumed, not measured**: that real walls fail this way in these proportions (the
 mechanisms are real; the rates and the look of the test pattern and the garbage are
 not a vendor's); the heat droop ratios and the 0.27 s restart; that 16 x 16 taps are
 a good enough tile mean on real pictures; that the host's clock behaves as pitch's
-vote expects. **Never loaded into Resolume on macOS.** On Windows the fleet's Arena gate
-passed 9 of 9 on Arena 7.27.1 (llvmpipe, 2026-10-06): 45 controls moved a still carrier,
+vote expects (from v0.1.1 the harness runs it as Resolume sends time, `--ms` with
+three draws an instant, but in Arena it has only drawn stills). **In Resolume on
+macOS, only driven through REST** (above): the repeat guard, the switch,
+`HostGLState`, the ring's grace and the quiet constructor are proven by the harness
+against what Arena does, not watched in Arena. On Windows the fleet's Arena gate
+passed 9 of 9 on Arena 7.27.1 for v0.1.0 (llvmpipe, 2026-10-06): 45 controls moved a still carrier,
 48 under a precondition, and the four that act on motion or over seconds (Heat Time, Hop
 Delay, Lag Tiles, Lag Frames) were inconclusive there, as the expectation's notes say.
-No OpenFX port. The browser demo is a port, below.
+v0.1.1 on Windows: WINDOWS_PENDING. No OpenFX port. The browser demo is a port, below.
 
 ## The browser demo (2026-10-06)
 
@@ -329,9 +478,11 @@ the release session. What a reader of it must know:
   `OffsetLeds` with Random's PCG from Hash.h via `Math.imul`), the full and last
   chains' shifts; `wall::SlotOf` (`whole >>> 0` is the uint32 reduction, the float
   carry kept); the ring (`TEXTURE_2D_ARRAY` RGBA8, depth `clamp(256 MB / layer, 2,
-  32)`, write and fill, delays off if `getError` says the allocation failed, a 1 x 1
+  32)`, write and fill, from v0.1.1 its 120-frame grace after both delays are down,
+  delays off if `getError` says the allocation failed, a 1 x 1
   x 1 array on the unit when there is none); the hold and state ping-pongs and
-  their validity flags; `1 - exp(-dt/tau)` in double; the 0.27 s restart; the
+  their validity flags, with v0.1.1's read side (`holdRead`, `stateRead`) so a
+  repeat redraws from the same past; `1 - exp(-dt/tau)` in double; the 0.27 s restart; the
   frame counter; the test pattern's phase. Uniforms are set by the type the linked
   program declares (`getActiveUniform`), since JavaScript has one number type; a
   name no pass declares is shown in the status line rather than left as a dead
@@ -360,17 +511,23 @@ the release session. What a reader of it must know:
   of the last chain on frames where m >= N'L, and on this GPU it made no
   difference there. On SwiftShader the same comparison is within 2 levels
   (another rasteriser's half-float rounding). Nothing repeats any of this; a change
-  to the C++ half needs the port changed by hand.
+  to the C++ half needs the port changed by hand. v0.1.1's repeat rule and the
+  ring's grace were ported by hand that way, and the comparison was not run again.
 - **Decisions taken without asking.** The clock is the page's seconds (the unit
   vote not ported); dt is the plugin's (bounded at 0.25 s, 0 backwards), though the
   kit already caps a frame at 0.1 s. **A redraw with the clock stopped (a control
-  moved under Pause) does not write the ring or count a frame**, readout's page's
-  choice, so a paused ripple and a paused Garbage hold still; the hold, the state
-  and everything else run as a host frame with no time passing, which the
-  comparison above shows changes nothing they hold. The ten integer controls are
+  moved under Pause) is the same instant drawn again**, the plugin's repeat rule
+  ported (v0.1.1; before it, this was readout's page's choice for the ring and the
+  counter only): the ring rewrites the instant's own layer, the frame counter, the
+  hold and state ping-pongs and the repeat's phase stay put, and `dt` is the
+  instant's own, so a paused ripple and a paused Garbage hold still. One difference:
+  the plugin counts every draw again after 8 repeats in a row (a stopped host
+  clock); the page's Pause is a known stop and never counts a redraw as a frame.
+  The ten integer controls are
   dropdowns of every value in their range (the page's value is the index, the
   plugin's integer the minimum plus it). The presets are the page's own, after the
-  user guide's "Start here"; the plugin ships none. The clips, moving ones first:
+  user guide's "Start here"; the plugin's six (v0.1.1) are Arena-only, Resolume's
+  menu rather than a control, so the page keeps its own. The clips, moving ones first:
   scene, spot, grid, bars, ramp, detail, alpha.
 - **Differences, all said on the page:** the page's frames are the display's, so
   Hop Delay and Lag count browser frames (a 120 Hz display ripples twice as fast in
@@ -385,6 +542,52 @@ the release session. What a reader of it must know:
   one console error that is not the page's: the zone's injected
   `/cdn-cgi/challenge-platform` script blocked by `script-src 'self'`, as on every
   `*-demo` host. Locally there are no errors.
+
+## Arena-native presets (v0.1.1)
+
+Six presets in Resolume's own preset menu, written by the fleet kit
+(`~/Projects/infrastructure/stoatworks-backend/resolume-presets/`): Rental Wall (the
+defaults), Perfect Wall (every spread, the seams and every fault at 0), Frozen Break
+(Chain Break 1, Lost Signal Hold), Cut Ripple and Late Cards (Hop Delay 0.5, Lag
+Tiles 0.25, Lag Frames 12), Scrolling Repeat (Repeat Tiles 3 from 0.45, Scroll) and
+Hot and Tripping (Heat 1, Heat Time 0.1084 = 2 s, PSU Limit 0.2632 = a 30% cap,
+Hiccup). Values are the host's 0..1 (integers and options as such). Ledger keyed
+`PW01`.
+
+- **There is no Preset control, so every preset is Arena-only and
+  `presets/arena.json` is written by hand.** Edit it, then run
+  `python3 ~/Projects/infrastructure/stoatworks-backend/resolume-presets/arena_presets.py build <worktree>`,
+  which writes `presets/arena/**.xml`. `cmake/ArenaPresets.cmake`
+  (`arena_presets_embed(patchwork_core … PW01)`) compiles that in, so commit both:
+  the build needs nothing but CMake. verify.sh's "Arena presets" step runs the
+  kit's `build . --check` and fails if the XML is stale; it is skipped loudly
+  when the kit is missing (`ARENA_PRESETS_KIT` overrides the path).
+- **Choices are written by option NAME** ("Hold", "Hiccup", "Scroll"), looked up in
+  `presets/arena-schema.json`'s stored values, never by position.
+- **`keep` (no preset touches them):** the cabinet and the cabling (LED Pitch, Tile
+  W, Tile H, Modules X, Modules Y, Scan, Route, Start Corner, Tiles Per Port), Fault
+  Seed, Mix and Arena's Opacity. Every preset sets all 37 other controls, so each
+  control it enables comes with the control that enables it (Lost Signal with Chain
+  Break, PSU Mode with PSU Limit, Lag Frames with Lag Tiles, Heat Time with Heat,
+  the Repeat group with Repeat Tiles). The About block is text and buttons: never
+  carried.
+- **Frozen Break looks like the defaults on a still picture**: it holds the last
+  good frame, which only shows on moving footage. A still from `shots` shows
+  nothing of it, nor of Cut Ripple and Late Cards.
+- **Against a running Arena:** `arena_presets.py harvest <worktree>` re-reads the
+  control list into `presets/arena-schema.json` (redo it when a control changes;
+  it was harvested from Arena 7.29.0); `check` and `shots` need Arena restarted on
+  the new build, because it reads the preset folder once, at startup.
+- **The install:** the constructor calls `installBundled` once per process, only
+  inside Arena or Avenue. It replaces only a preset it wrote and the user hasn't
+  edited, and never deletes one, so a renamed or dropped preset stays on users'
+  disks: keep the names stable. `STOATWORKS_ARENA_PRESETS=off` stops it.
+  `source/ArenaPresets.{h,cpp}` and `cmake/ArenaPresets.cmake` are vendored by the
+  kit's `sync.sh`: fix the master, never here.
+- Names are file names: Arena drops commas from a listed name, and the kit's
+  `build` refuses one.
+- In Arena 7.29 on macOS all six were listed, recalled exactly and drawn as
+  stills, never watched moving.
 
 ## Open design questions
 

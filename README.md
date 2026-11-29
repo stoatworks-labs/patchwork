@@ -1,12 +1,14 @@
 # patchwork
 
 > **AI-assisted project.** This codebase was created with [Claude](https://claude.com/claude-code)
-> (Anthropic), directed and reviewed by a human author. It has **never been loaded into Resolume
-> on macOS**. On Windows, a build of v0.1.0 loads, registers and renders in Resolume Arena 7.27.1
-> with all 54 host controls as declared, on software rendering. Everything else is measured by an
-> offline harness that drives the real plugin class in a headless GL context, along with fifteen
-> negative controls and seven one-character mutants to show the checks can fail. The full rundown
-> is under [Status](#status).
+> (Anthropic), directed and reviewed by a human author. In Resolume on macOS it's only been
+> driven through Arena's REST API: v0.1.1 loads in Arena 7.29, and its six presets are listed,
+> recalled exactly and drawn there as stills on a test picture, never watched moving. On
+> Windows, a build of v0.1.0 loads, registers and renders in Resolume Arena 7.27.1 with all 53
+> of its controls as declared, on software rendering; v0.1.1 on Windows: WINDOWS_PENDING.
+> Everything else is measured by an offline harness that drives the real plugin class in a
+> headless GL context, along with fifteen negative controls and seven one-character mutants to
+> show the checks can fail. The full rundown is under [Status](#status).
 
 A faulty LED wall for [Resolume](https://resolume.com) Arena and Avenue, as an FFGL effect. It
 builds the wall the way real ones are built, a few hundred cabinets on a daisy-chained cable, and
@@ -154,15 +156,86 @@ wall after a hard season: every cabinet a bit off, a couple dead, a few modules
 striped, pinstriped, missing a colour or slipped, and the odd cabinet dropping out. The
 repeat is off by default, because it's something you'd choose rather than a fault you'd leave in.
 
+## Presets in Resolume's preset menu
+
+From v0.1.1, Resolume's own preset menu (the dropdown at the top of the effect's
+panel) has six presets for SW Patchwork. Patchwork has no Preset control, so all six
+are Arena-only:
+
+- **Rental Wall**: the defaults. Every cabinet a bit off, a couple dead, a few modules
+  striped, pinstriped, missing a colour or slipped, and the odd cabinet dropping out.
+- **Perfect Wall**: no spreads, no seams and no faults: the clip at the wall's LED
+  pitch, as a wall straight out of calibration would show it.
+- **Frozen Break**: the defaults with the cable broken (Chain Break 1) and Lost Signal
+  on Hold, so everything downstream of the break freezes on the last frame it got. On
+  a still picture it looks like the defaults; it only shows on moving footage.
+- **Cut Ripple and Late Cards**: Hop Delay 1 frame a hop (0.5 on the slider), Lag
+  Tiles 0.25 and Lag Frames 12, so a cut ripples down the cable and a quarter of the
+  cards run up to 12 frames late.
+- **Scrolling Repeat**: Repeat Tiles 3 from 0.45 along the cable, scrolling at one
+  cabinet a second.
+- **Hot and Tripping**: Heat at full with a Heat Time of 2 s, and PSU Limit 0.26 on
+  the slider (a 30% cap) on Hiccup: bright cabinets drift cyan within seconds, and
+  trip.
+
+`presets/arena.json` has the exact names and values; the
+[user guide](docs/USER-GUIDE.md) says what each control does.
+
+There's nothing to install: the first time Arena or Avenue loads Patchwork, it
+writes them into `Documents/Resolume Arena/Presets/Video Effects/SW Patchwork/`
+(Avenue's own folders in Avenue) before Resolume reads that folder. Loaded anywhere
+but Resolume, it writes nothing. No preset touches the cabinet or the cabling (LED
+Pitch, Tile W, Tile H, Modules X, Modules Y, Scan, Route, Start Corner, Tiles Per
+Port), Fault Seed, Mix or Arena's Opacity. Each sets every other control, so a
+control always comes with the one that enables it (Lost Signal with Chain Break,
+PSU Mode with PSU Limit, Lag Frames with Lag Tiles). Patchwork only
+replaces a preset it wrote and you haven't changed: edit one and yours stays,
+delete one and it stays gone. Delete the `SW Patchwork` folder to get them all
+back, or set `STOATWORKS_ARENA_PRESETS=off` to stop it writing anything.
+
 ## Status
 
-**v0.1.0, 6 October 2026, and still early days.**
+**v0.1.1, and still early days.** v0.1.0 came out on 6 October 2026. v0.1.1 adds
+the presets above, and:
+
+- Every view shows the same wall, at the right speed. Resolume draws each moment
+  more than once (its preview, its output, its thumbnails), and each extra draw
+  used to step the effect's clock, so Hop Delay, Lag Tiles, Garbage, Floating zebra,
+  the heat and Hiccup ran two to three times too fast, and the preview and the
+  output could differ. A repeated draw now moves nothing.
+- No jump a few frames in. When Patchwork moves from its own steady clock onto
+  Resolume's, it used to step a quarter of a second into the heat and the repeat's
+  motion at that moment.
+- Sweeping Hop Delay or Lag Tiles through 0 (from an LFO, audio or a cue) no longer
+  drops the ripple and stalls a frame. The ring of past frames is kept for 120
+  frames after both reach 0; before, each pass through 0 reallocated up to 256 MB
+  and restarted the ripple from empty (at 1080p and LED Pitch 1 that frame took
+  5.52 ms against 1.16 ms steady; at 4K 7.95 against 3.88).
+- An OpenGL error Resolume left pending no longer turns the delays off. It read as
+  the ring failing to allocate, and a 256 MB allocation was retried every frame.
+- It gives Resolume's OpenGL state back exactly as it found it, on loading as on
+  every frame. Loading used to change three of Resolume's bindings (a vertex
+  array, an array buffer and an array texture) and not put them back.
+- Creating the effect no longer runs a shell command (2,989 µs, now 21 µs), and the
+  log works whatever your home folder's name contains (a quote used to stop it).
+  The log folder is made when the effect first sets up its graphics. Inside
+  Resolume, the first one created also writes the presets above, and logs it.
+
+**macOS, v0.1.1 in Resolume Arena 7.29**: Resolume has only driven it through its
+REST API. It loads, and every one of the six presets is listed under SW Patchwork
+and recalls exactly the values `presets/arena.json` asks for, read back through the
+API. Each was drawn there as a still on a test picture; none was watched moving, so
+the faults that live in time (and the fixes above) are proven by the harness, not
+in Resolume.
 
 ### Measured offline, on macOS
 
 `tools/verify.sh` passes on this Mac (Apple Silicon, macOS 26) against a fresh
 universal Release build. It runs every check at **two rasters**, 1280×720 and 320×180,
-and again on **Apple's software renderer** at 320×180. Here's what it shows:
+and again on **Apple's software renderer** at 320×180. From v0.1.1 it also runs the
+checks with state across frames again as Resolume clocks a plugin: SetTime in
+milliseconds from a clock 499,217,000 ms old, the unit left to the plugin's vote,
+every instant drawn three times. Here's what it shows:
 
 | check | result |
 | --- | --- |
@@ -177,12 +250,18 @@ and again on **Apple's software renderer** at 320×180. Here's what it shows:
 | `--psu` | Dim at 0.5: every cabinet over it lands on 0.5 to **0.000195**, those under it untouched; Hiccup on at frames 17, 35, 53, 71 at 60 fps (every **18** = ⌈0.27 × 60⌉ + 1) and every **15** at 50 fps |
 | `--leds` | Dead and Stuck at 5%: **0.0500** and **0.0503** of 921,600 LEDs (4σ = 0.0009) |
 | `--resize` | 1280×720 for 30 frames then 640×360 for 3, against a fresh 640×360: **0 bytes** differ (a break under Hold, the ring live) |
-| `--state` | the host's viewport, vertex array, buffer, program, unit, framebuffer, blend, scissor, clear colour, colour mask and ten texture units come back unchanged |
+| `--state` | from a default host and a dirty one (textures on units 0 to 3, array textures on 0 to 2, unit 2 active, its own program, vertex array, array buffer and read framebuffer, blend with its own function and equation, scissor, depth test and culling on, alpha writes off, a GL error left pending), through InitGL, five draws with a new raster at the fourth, and DeInitGL: **0** items left changed, the ring still allocates (32 layers) and the picture is the default host's. v0.1.0's code left 38 changed, InitGL's vertex array, array buffer and array texture among them, had no ring, and drew a different picture |
+| `--ring` | from v0.1.1: Hop Delay 1 frame a hop and Lag Tiles 0.3, both at 0 for three frames and back: **0** of the 27 frames after differ from a twin that kept them (v0.1.0: 19), and the three between are a delay-free twin's; with both down, the ring is still held (32 layers) the frame after and released 150 frames later |
+| `--clock` | from v0.1.1: Resolume's clock (ms from 499,217,000) and a seconds host, the unit left to the vote, each instant drawn once and three times: the repeat's phase is every instant's own time to **7.4e-11** of a tile, and the heat the one-pole's after 40 instants (v0.1.0: up to 0.235 tiles off, and heat 0.357 against 0.277) |
+| `--construct` | from v0.1.1: the process's first constructor takes **21 µs** (bound 1 ms; v0.1.0: 2,989 µs) and doesn't make the log folder, whose path has a quote in it; InitGL makes it and the log is there (v0.1.0: no log) |
+| Resolume's clock | from v0.1.1: `--chain`, `--repeat`, `--hold`, `--heat`, `--psu`, `--resize` and `--ring` pass again with `--ms --repeat 3` (v0.1.0's code: `--chain` failed 64 of 70, `--heat` 2 of 4 at 0.0865 off the one-pole, `--psu` 4 of 6 with Hiccup never on) |
+| repeat draws | from v0.1.1: six settings (Hop Delay and Lag Tiles; Garbage under a break with Floating zebra; Hiccup and heat; the repeat scrolling; dropouts under Hold; all of it on Resolume's clock), 40 frames drawn once and three times an instant: **byte for byte** the same (v0.1.0: 4 of 6 differed) |
 | `--chain-law` | 4,032 layouts: every route a bijection with its inverse, every snake step to a neighbour along its travel direction or round a line end |
 | `--motion-law` | the repeat's phase is integrated: a speed change mid-run never jumps it by more than one LED |
 | `--negative` | **15** deliberately wrong models, **15** caught |
 | mutation | **7** one-character mutants of the shipped GLSL and `Wall.cpp`, **7** caught (the zebra's partner one bit high, the repeat against the cable, a break losing the tiles before it, the heat chasing the wrong channel, the LED box not divided, Dim multiplying, the snake starting backwards) |
 | `tools/sweep.py` | all **48** controls measurably change the picture |
+| Arena presets | from v0.1.1: the preset XML compiled in is what `presets/arena.json` says (the preset kit's `build . --check`) |
 | shaders | all 8 compile through `glslc`, not merely through Apple's driver |
 | the bundle | universal (`x86_64 arm64`), exports `plugMain`, ad-hoc signs; `oxbow` reports `SW Patchwork` / `PW01` / `effect` and renders 120 frames through `plugMain` |
 
@@ -190,27 +269,33 @@ Render cost, as GPU time by `GL_TIME_ELAPSED` (the median of 60 frames after a w
 GPU that was busy with other work too), at the defaults (LED Pitch 2):
 **0.27 ms** at 720p, **0.46 ms** at 1080p and **1.40 ms** at 4K (8% of a 60 fps frame). At LED
 Pitch 1 with the repeat, the delay ring and the hold all live, it's **0.43**, **0.92** and **3.63 ms**.
-The ring of past frames is RGBA8 at LED resolution, up to 32 frames in 256 MB, and only gets
-allocated while Hop Delay or Lag Tiles is up. These are macOS figures only.
+The ring of past frames is RGBA8 at LED resolution, up to 32 frames in 256 MB. It's
+allocated while Hop Delay or Lag Tiles is up and, from v0.1.1, kept for 120 frames after
+both are back at 0. These are v0.1.0's figures; v0.1.1's bench is the same within noise.
+They're macOS figures only.
 
 ### Not established
 
-It has **never been loaded into Resolume on macOS**. Everything above was compiled,
-rendered and measured offline against the real plugin class in a headless CGL context,
-plus a load in `oxbow`. I haven't tested what the host's clock does to the processes over
-a long session, or how the faults read to someone who runs real walls.
+**In Resolume on macOS it's only been driven through Arena's REST API** (above): it
+loads, and its presets list, recall and draw as stills. Everything in the table was
+compiled, rendered and measured offline against the real plugin class in a headless CGL
+context, plus a load in `oxbow`. The v0.1.1 fixes are proven by the harness against the
+way Resolume clocks a plugin, not watched in Arena. I haven't tested what the host's
+clock does to the processes over a long session, how 48 controls in ten groups read in
+Arena's inspector, or how the faults read to someone who runs real walls.
 
 **Windows, in Resolume Arena 7.27.1** (win-lab, Mesa llvmpipe, no GPU, 2026-10-06): a
-build of this source loads from Extra Effects and registers as `SW Patchwork` / `PW01` /
-effect. All 54 host controls match the declaration in name, order, type, range and
+build of v0.1.0 loads from Extra Effects and registers as `SW Patchwork` / `PW01` /
+effect. Arena lists 54 controls, its own Opacity and the 53 the plugin declares, and all
+53 match the declaration in name, order, type, range and
 default, it renders, and Arena's log stays clean, which is 9 of 9 of the fleet gate's checks.
 45 controls moved the picture (48 under a precondition). Heat Time, Hop Delay, Lag Tiles
 and Lag Frames were inconclusive, because the gate compares single frames of a still
 picture, and a delay or a time constant of a still picture is the same picture;
 `tools/sweep.py` proves all four on a moving card. Software rendering says nothing about
-a GPU or about speed.
+a GPU or about speed. v0.1.1 on Windows: WINDOWS_PENDING.
 The mechanisms are how real walls fail, but the rates, the test pattern and the garbage
-aren't any vendor's. No OpenFX port (not in scope for 0.1.0).
+aren't any vendor's. No OpenFX port (not in scope for 0.1.0 or 0.1.1).
 
 The [user guide](docs/USER-GUIDE.md) goes through every control, what it does and why.
 
@@ -224,7 +309,9 @@ a changed order). The CPU half (the controls, the wall's layout, the repeat's mo
 time slots, the ring of past frames, the hold and the heat) is a JavaScript port in
 `demo/plugin.js`, and **nothing checks that but a reader**. I compared it once with
 `pwtest --pipe` on the same frames: nine settings of ten agreed byte for byte over 40 frames,
-and the tenth in all but 2 pixels of 9.2 million, by one level. It runs on the page's
+and the tenth in all but 2 pixels of 9.2 million, by one level. v0.1.1's rule for a repeated
+draw (a redraw under Pause is the same instant again) and the ring's 120-frame grace are
+ported by hand too, and that comparison hasn't been run again since. It runs on the page's
 generated clips at the display's frame rate, so Hop Delay counts the browser's frames rather
 than a composition's, and the integer controls are dropdowns. It's a demo rather than the
 plugin, and the page says what it doesn't reproduce.
@@ -254,6 +341,11 @@ clock:
 ./build/pwtest --list                                    # every control, kind and default
 ./build/pwtest --identity --tiles --zebra                # each claim, measured
 ./build/pwtest --chain --repeat --hold --heat --psu
+./build/pwtest --ring                                    # a delay through 0 keeps its past
+./build/pwtest --clock                                   # Resolume's clock, the vote and the switch
+./build/pwtest --state                                   # the host's GL state comes back
+./build/pwtest --construct                               # on its own: the first constructor
+./build/pwtest --chain --ms --repeat 3                   # any check as Resolume clocks it
 ./build/pwtest --negative                                # and the checks can fail
 ./build/pwtest --bench                                   # 720p through 4K
 python3 tools/sweep.py                                   # no control is silently dead
@@ -268,6 +360,16 @@ ffmpeg -i in.mov -vf fps=60 -f rawvideo -pix_fmt rgba -s 1920x1080 - \
   | ./build/pwtest --pipe --size 1920x1080 --script cues.txt \
   | ffmpeg -f rawvideo -pix_fmt rgba -s 1920x1080 -r 60 -i - out.mp4
 ```
+
+`--repeat N` draws every frame N times at the same host time, as Resolume does, and `--ms`
+sends the host's clock in milliseconds and leaves the unit to the plugin's vote; both work
+with any mode. A bare `--repeat`, with no number after it, is still the Repeat Tiles check.
+
+The presets in Resolume's menu are written by hand in `presets/arena.json`.
+`arena_presets.py build .`, from the fleet's preset kit
+(stoatworks-backend/resolume-presets), turns that into the XML under
+`presets/arena/`, which is committed and compiled into the plugin, and
+`tools/verify.sh` checks it is current.
 
 See [`CLAUDE.md`](CLAUDE.md) for the full command reference and
 [`AGENTS.md`](AGENTS.md) for the model and the traps.

@@ -15,7 +15,7 @@ than captured from Resolume. It's on the defaults, with three cabinets from the 
 cable repeated along the next fourteen, more zebra, colour spread and seams, and the cable broken
 near its end with Lost Signal on Test Pattern.*
 
-> **Before you rely on this:** it's released at **v0.1.0**, and still early days. The wall is
+> **Before you rely on this:** this is **v0.1.1**, and still early days. The wall is
 > measured rather than taken on trust, by a harness that drives the real plugin class. With every
 > fault off the wall is the clip, byte for byte. Calibration is constant over every cabinet and
 > module and changes on every boundary, and three batches give exactly three looks. A stuck address
@@ -24,12 +24,16 @@ near its end with Lost Signal on Test Pattern.*
 > cable, for every route, corner and port size. A break loses exactly the cabinets downstream of
 > it. The repeated tiles are right byte for byte in every motion and never mirrored, a lost card
 > holds the last frame it received, and the heat follows its time constant to 1e-7. All 48 controls
-> measurably change the picture. It has **never been loaded into Resolume on macOS**: the one host
-> it's run in on a Mac is the fleet's own test host, `oxbow`, for 120 frames.
+> measurably change the picture, and drawing each moment three times, as Resolume does, gives
+> exactly the picture drawing it once does. On macOS, Resolume has only driven v0.1.1 through
+> Arena's REST API: it loads in Arena 7.29, and its six presets are listed, each recalls exactly,
+> and each was drawn there as a still on a test picture, never watched moving. The fleet's own
+> test host, `oxbow`, has run it for 120 frames.
 > On Windows, a build of v0.1.0 loads, registers and renders in Resolume Arena 7.27.1, with every
 > control matching what the plugin declares. That was on software rendering, so it says nothing
 > about a GPU. Four controls that act on a moving picture or over seconds (Heat Time, Hop Delay,
 > Lag Tiles, Lag Frames) couldn't be shown moving there on a still picture.
+> v0.1.1 on Windows: WINDOWS_PENDING.
 > Try it on a spare layer before you put it in a show.
 >
 > This codebase was created with AI assistance, directed and reviewed by a human author.
@@ -125,6 +129,17 @@ hiccup all run on the host's clock, so a re-render of the same composition fails
 cabinets at the same moments. A stall or a jump on the transport moves them on by a quarter of a
 second at most. Every other fault is seeded: **Fault Seed** decides which cabinets, modules and
 LEDs fail, and the same seed fails the same ones every time.
+
+Resolume draws each moment more than once, for its preview, its output and its thumbnails, at
+the same time. From v0.1.1 only the first draw of a moment moves the wall on; the others show the
+same wall. Before, every draw counted as a frame, so Hop Delay, Lag Tiles, Garbage, Floating
+zebra, the heat and Hiccup ran two to three times too fast, and the preview and the output could
+show different things.
+
+For the first few frames after it loads, the effect runs on its own steady clock while it works
+out whether the host counts time in seconds or milliseconds, then it moves onto the host's. From
+v0.1.1 that moment moves the wall on by exactly one frame. Before, it stepped a quarter of a
+second into the heat and the repeat's motion, a small jump a few frames in.
 
 ---
 
@@ -222,6 +237,11 @@ by how many past frames the effect keeps: 32 at most, fewer at large sizes (see 
 **Lag Tiles**, **Lag Frames**: the chance that a cabinet's card is late, and by up to how many
 frames.
 
+You can drive Hop Delay and Lag Tiles through 0 from an LFO, audio or a cue. From v0.1.1 the
+effect keeps its past frames for 120 frames (two seconds at 60 fps) after both reach 0, so when
+one comes back up the ripple carries on rather than starting again from nothing, and there's no
+stall while the memory for them is set up again.
+
 ---
 
 ## The Signal group
@@ -302,13 +322,53 @@ rather than a hole, and the output's alpha goes to 1 as Mix goes up.
 
 ---
 
+## Presets in Resolume's preset menu
+
+From v0.1.1, Resolume's own preset menu, the dropdown at the top of the effect's panel, has six
+presets for SW Patchwork. Patchwork has no Preset control of its own, so all six are Arena-only.
+
+- **Rental Wall**: the defaults. Every cabinet a bit off in brightness and colour, dark seams, a
+  dead cabinet or two, a few modules zebra-striped, pinstriped, missing a colour or slipped, and
+  the odd cabinet dropping out. Pick it to get back to the out-of-the-box wall.
+- **Perfect Wall**: every spread, the seams and every fault at 0. The clip as LEDs, at your LED
+  Pitch, the way a wall fresh from calibration shows it.
+- **Frozen Break**: the defaults with **Chain Break** at 1 and **Lost Signal** on **Hold**. The
+  cable breaks and every cabinet downstream holds the last frame it received. On a still picture
+  that looks just like the defaults; play something that moves.
+- **Cut Ripple and Late Cards**: **Hop Delay** 0.5 (a frame a hop), **Lag Tiles** 0.25 and **Lag
+  Frames** 12. A cut ripples down the cable, and a quarter of the cards run up to 12 frames late.
+  Like Frozen Break, it only shows on moving footage or a cut.
+- **Scrolling Repeat**: **Repeat Tiles** 3 from **Repeat From** 0.45, on **Scroll** at one
+  cabinet a second. Three cabinets from the middle of the cable run along the rest of it.
+- **Hot and Tripping**: **Heat** at full with a **Heat Time** of 2 seconds, so the heat builds
+  fast, and **PSU Limit** at 0.26 on the slider (a 30% cap) on **Hiccup**. Bright cabinets drift
+  cyan and trip off and back on.
+
+`presets/arena.json`, in the source, has the exact names and values; the groups above say what
+each value does.
+
+There's nothing to install. The first time Arena or Avenue loads Patchwork, it writes them into
+`Documents/Resolume Arena/Presets/Video Effects/SW Patchwork/` (Avenue's own folders in Avenue)
+before Resolume reads that folder, so they're there on the first launch. Loaded anywhere but
+Resolume, it writes nothing. They leave your cabinet and its cabling alone (**LED Pitch**, **Tile
+W**, **Tile H**, **Modules X**, **Modules Y**, **Scan**, **Route**, **Start Corner** and **Tiles
+Per Port**), along with **Fault Seed**, **Mix** and Arena's own Opacity. Every other control is
+set by every preset, so a control always comes with the one that switches it on: Lost Signal with
+Chain Break, PSU Mode with PSU Limit, Lag Frames with Lag Tiles, Heat Time with Heat. Patchwork
+only replaces a preset it wrote and you haven't changed: edit one and yours stays, delete one and
+it stays gone. Delete the whole `SW Patchwork` folder to get them all back, or set the
+environment variable `STOATWORKS_ARENA_PRESETS=off` to stop it writing anything.
+
+---
+
 ## How it works
 
 Once a frame, in seven passes, all but the last at the wall's own resolution of one value per
 LED:
 
 1. **The wall.** Each LED is the mean of the clip under it.
-2. **The ring.** While Hop Delay or Lag Tiles is up, this frame is kept for later.
+2. **The ring.** While Hop Delay or Lag Tiles is up, and for 120 frames after both go back to
+   0, this frame is kept for later.
 3. **The route.** For every cabinet: which cabinet's content it is sent (the repeat, a crossed
    pair), which way up (a flipped cabinet), and from how many frames ago (the delays).
 4. **The hold.** What each card last received, for a card that loses its signal.
@@ -335,9 +395,14 @@ frames after a warm-up, on a GPU that was busy with other work too:
 
 At 4K and the defaults that's under a tenth of a 60 fps frame. **LED Pitch 1 at 4K** is the
 expensive corner, because every pass then runs per pixel. The ring of past frames for **Hop
-Delay** and **Lag Tiles** is only allocated while one of them is up. It holds up to 32 frames in
-256 MB, so it holds fewer at large sizes (seven at 4K with LED Pitch 1), and the delays are
-capped there.
+Delay** and **Lag Tiles** is only allocated while one of them is up, and from v0.1.1 it's kept
+for 120 frames after both go back to 0. It holds up to 32 frames in 256 MB, so it holds fewer at
+large sizes (seven at 4K with LED Pitch 1), and the delays are capped there.
+
+Before v0.1.1 the ring was let go the moment both delays reached 0, so a delay driven through 0
+set it up again every time it came back: at 1080p and LED Pitch 1 that frame took 5.52 ms against
+1.16 ms steady, and at 4K 7.95 ms against 3.88. The table above is v0.1.0's; v0.1.1 measures the
+same within noise.
 
 I haven't timed anything inside Resolume, or on Windows.
 
@@ -358,7 +423,20 @@ From to busier cabinets, or check Repeat Speed is away from the middle.
 **Zebra does nothing.** Scan is 1/1, and a static-drive module has no address lines.
 
 **Hop Delay and Lag do nothing.** The clip is still, and a late copy of a still picture is the
-same picture. Cut to another clip, or play one that moves.
+same picture. Cut to another clip, or play one that moves. Frozen Break, from the preset menu,
+looks like the defaults on a still clip for the same reason.
+
+**Hop Delay and Lag stopped working altogether.** Before v0.1.1, an OpenGL error Resolume had
+left behind could read as the effect failing to set aside memory for its past frames, which
+turned the delays off. From v0.1.1 that shouldn't happen. A wall that really is too large still
+turns them off, and the log says so (below).
+
+**The preview and the output show different things.** From v0.1.1 they shouldn't. Resolume
+draws the same moment again for the preview, the output and a thumbnail, and each of those used
+to count as a frame. If you still see it, it's a bug worth reporting, with the host and version.
+
+**Resolume stalls for a moment when you add the effect.** From v0.1.1 it shouldn't: creating the
+effect used to run a shell command, about 3 ms, and now takes microseconds.
 
 **The whole wall went dark.** A break near the start of a chain with Lost Signal on Black, or PSU
 Limit low on a bright clip. Fault Seed moves the break; PSU Limit at 100% is no limit.
@@ -372,14 +450,24 @@ Windows  %LOCALAPPDATA%\patchwork\logs\patchwork.YYYY-MM-DD.log
 ```
 
 It records the GL vendor and version at load, which shader failed if one did, and the buffer
-sizes if they couldn't be allocated, with the advice to try a larger LED Pitch.
+sizes if they couldn't be allocated, with the advice to try a larger LED Pitch. From v0.1.1 the
+folder is made when the effect first sets up its graphics, not by a shell command when Resolume
+creates it, and on macOS a quote in your home folder's name no longer stops the log being
+written. Inside Resolume, the first effect created also writes the presets and logs what it did.
+
+From v0.1.1 the effect also gives Resolume's OpenGL state back exactly as it found it, when it
+loads as well as on every frame. Before, loading it changed three of Resolume's bindings (a
+vertex array, a buffer and an array texture) and didn't put them back.
 
 ---
 
 ## Known limits
 
-- **Never loaded into Resolume on macOS**, and nothing has driven the controls in a host on a
-  Mac. How 48 controls in ten groups read in the inspector is untested there.
+- **In Resolume, only driven through Arena's REST API.** On macOS, v0.1.1 loads in Arena 7.29
+  and its six presets are listed, recalled exactly and drawn as stills on a test picture; nobody
+  has watched it moving in Arena's window. How 48 controls in ten groups read in the inspector is
+  untested. The v0.1.1 fixes are proven by the harness, not in Resolume.
+  v0.1.1 on Windows: WINDOWS_PENDING.
 - **The mechanisms are real, but the numbers aren't a vendor's.** How often a real wall's
   cabinets fail, what a particular brand's receiving card shows when it loses its signal, and
   what its garbage looks like aren't modelled from any product.
@@ -392,8 +480,8 @@ sizes if they couldn't be allocated, with the advice to try a larger LED Pitch.
 - **Delayed cabinets are 8-bit**, to fit 32 frames in 256 MB; an undelayed cabinet keeps the
   clip's precision.
 - **Each chain repeats its own N cabinets** when there are several ports.
-- **No presets**, no audio or beat input (Resolume can drive any control from either), and no
-  OpenFX version.
+- **No Preset control**: the six presets are only in Resolume's own menu. No audio or beat input
+  (Resolume can drive any control from either), and no OpenFX version.
 - **There's a browser demo** at [patchwork-demo.stoatworks-labs.com](https://patchwork-demo.stoatworks-labs.com).
   It's a port to a web page rather than the plugin: the shaders run unedited in WebGL2 and the
   CPU half is rewritten in JavaScript. Its delays count the browser's frames rather than a
