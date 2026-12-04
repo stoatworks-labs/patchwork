@@ -9,7 +9,7 @@ Public at github.com/stoatworks-labs/patchwork, released at **v0.1.0** on
 2026-10-06. **v0.1.1** adds Arena-native presets (six, *Arena-native presets*
 below) and the fixes under "Resolume's habits, found for v0.1.1" in the traps. On
 macOS Resolume has only driven it through its REST API (the presets);
-v0.1.1 on Windows: WINDOWS_PENDING.
+v0.1.1 on Windows: Arena 7.27.1 on win-lab (Mesa llvmpipe) loaded it with every control as declared and listed and recalled all 6 presets exactly; the gate passed 9 checks and failed none.
 
 ## The one idea
 
@@ -449,7 +449,7 @@ against what Arena does, not watched in Arena. On Windows the fleet's Arena gate
 passed 9 of 9 on Arena 7.27.1 for v0.1.0 (llvmpipe, 2026-10-06): 45 controls moved a still carrier,
 48 under a precondition, and the four that act on motion or over seconds (Heat Time, Hop
 Delay, Lag Tiles, Lag Frames) were inconclusive there, as the expectation's notes say.
-v0.1.1 on Windows: WINDOWS_PENDING. No OpenFX port. The browser demo is a port, below.
+v0.1.1 on Windows: Arena 7.27.1 on win-lab (Mesa llvmpipe) loaded it with every control as declared and listed and recalled all 6 presets exactly; the gate passed 9 checks and failed none. No OpenFX port. The browser demo is a port, below.
 
 ## The browser demo (2026-10-06)
 

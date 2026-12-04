@@ -171,7 +171,7 @@ parameter table (`Controls.cpp`).
   (`shots`), never checked moving. On Windows: the fleet's Arena gate, 9 of 9 for v0.1.0
   on Arena 7.27.1 (llvmpipe); the expectation is `plugin-bench/arena/expect/patchwork.json`,
   drafted by `pwtest --expect` (54 entries: Arena's Opacity and the 53 the plugin
-  declares). v0.1.1 on Windows: WINDOWS_PENDING.
+  declares). v0.1.1 on Windows: Arena 7.27.1 on win-lab (Mesa llvmpipe) loaded it with every control as declared and listed and recalled all 6 presets exactly; the gate passed 9 checks and failed none.
 - No OpenFX port, no Preset control (the six presets are Arena-only).
 - Public at `github.com/stoatworks-labs/patchwork`, released v0.1.0 on 2026-10-06,
   registered on the website; v0.1.1 next (the Arena presets and the host fixes).

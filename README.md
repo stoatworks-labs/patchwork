@@ -5,7 +5,7 @@
 > driven through Arena's REST API: v0.1.1 loads in Arena 7.29, and its six presets are listed,
 > recalled exactly and drawn there as stills on a test picture, never watched moving. On
 > Windows, a build of v0.1.0 loads, registers and renders in Resolume Arena 7.27.1 with all 53
-> of its controls as declared, on software rendering; v0.1.1 on Windows: WINDOWS_PENDING.
+> of its controls as declared, on software rendering; v0.1.1 on Windows: Arena 7.27.1 on win-lab (Mesa llvmpipe) loaded it with every control as declared and listed and recalled all 6 presets exactly; the gate passed 9 checks and failed none.
 > Everything else is measured by an offline harness that drives the real plugin class in a
 > headless GL context, along with fifteen negative controls and seven one-character mutants to
 > show the checks can fail. The full rundown is under [Status](#status).
@@ -293,7 +293,7 @@ default, it renders, and Arena's log stays clean, which is 9 of 9 of the fleet g
 and Lag Frames were inconclusive, because the gate compares single frames of a still
 picture, and a delay or a time constant of a still picture is the same picture;
 `tools/sweep.py` proves all four on a moving card. Software rendering says nothing about
-a GPU or about speed. v0.1.1 on Windows: WINDOWS_PENDING.
+a GPU or about speed. v0.1.1 on Windows: Arena 7.27.1 on win-lab (Mesa llvmpipe) loaded it with every control as declared and listed and recalled all 6 presets exactly; the gate passed 9 checks and failed none.
 The mechanisms are how real walls fail, but the rates, the test pattern and the garbage
 aren't any vendor's. No OpenFX port (not in scope for 0.1.0 or 0.1.1).
 

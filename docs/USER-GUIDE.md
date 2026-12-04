@@ -33,7 +33,7 @@ near its end with Lost Signal on Test Pattern.*
 > control matching what the plugin declares. That was on software rendering, so it says nothing
 > about a GPU. Four controls that act on a moving picture or over seconds (Heat Time, Hop Delay,
 > Lag Tiles, Lag Frames) couldn't be shown moving there on a still picture.
-> v0.1.1 on Windows: WINDOWS_PENDING.
+> v0.1.1 on Windows: Arena 7.27.1 on win-lab (Mesa llvmpipe) loaded it with every control as declared and listed and recalled all 6 presets exactly; the gate passed 9 checks and failed none.
 > Try it on a spare layer before you put it in a show.
 >
 > This codebase was created with AI assistance, directed and reviewed by a human author.
@@ -467,7 +467,7 @@ vertex array, a buffer and an array texture) and didn't put them back.
   and its six presets are listed, recalled exactly and drawn as stills on a test picture; nobody
   has watched it moving in Arena's window. How 48 controls in ten groups read in the inspector is
   untested. The v0.1.1 fixes are proven by the harness, not in Resolume.
-  v0.1.1 on Windows: WINDOWS_PENDING.
+  v0.1.1 on Windows: Arena 7.27.1 on win-lab (Mesa llvmpipe) loaded it with every control as declared and listed and recalled all 6 presets exactly; the gate passed 9 checks and failed none.
 - **The mechanisms are real, but the numbers aren't a vendor's.** How often a real wall's
   cabinets fail, what a particular brand's receiving card shows when it loses its signal, and
   what its garbage looks like aren't modelled from any product.
