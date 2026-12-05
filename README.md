@@ -30,15 +30,15 @@ Signal: Test Pattern).</sub>
 
 ## Download
 
-**[v0.1.0](https://github.com/stoatworks-labs/patchwork/releases/tag/v0.1.0)** — prebuilt for macOS and Windows. Pick your platform:
+**[v0.1.1](https://github.com/stoatworks-labs/patchwork/releases/tag/v0.1.1)** — prebuilt for macOS and Windows. Pick your platform:
 
 <details>
 <summary><b>macOS</b> — Universal (Apple Silicon + Intel)</summary>
 
 | Build | Download | Size |
 | --- | --- | --- |
-| Universal (Apple Silicon + Intel) · .dmg disk image | [`patchwork-0.1.0-macos-universal.dmg`](https://github.com/stoatworks-labs/patchwork/releases/download/v0.1.0/patchwork-0.1.0-macos-universal.dmg) | 231 KB |
-| Universal (Apple Silicon + Intel) · .zip archive | [`patchwork-macos-universal.zip`](https://github.com/stoatworks-labs/patchwork/releases/latest/download/patchwork-macos-universal.zip) | 190 KB |
+| Universal (Apple Silicon + Intel) · .dmg disk image | [`patchwork-0.1.1-macos-universal.dmg`](https://github.com/stoatworks-labs/patchwork/releases/download/v0.1.1/patchwork-0.1.1-macos-universal.dmg) | 280 KB |
+| Universal (Apple Silicon + Intel) · .zip archive | [`patchwork-macos-universal.zip`](https://github.com/stoatworks-labs/patchwork/releases/latest/download/patchwork-macos-universal.zip) | 229 KB |
 
 </details>
 
@@ -47,8 +47,8 @@ Signal: Test Pattern).</sub>
 
 | Build | Download | Size |
 | --- | --- | --- |
-| x64 · .exe installer | [`patchwork-0.1.0-windows-x86_64-setup.exe`](https://github.com/stoatworks-labs/patchwork/releases/download/v0.1.0/patchwork-0.1.0-windows-x86_64-setup.exe) | 226 KB |
-| x64 · .zip archive | [`patchwork-windows-x86_64.zip`](https://github.com/stoatworks-labs/patchwork/releases/latest/download/patchwork-windows-x86_64.zip) | 118 KB |
+| x64 · .exe installer | [`patchwork-0.1.1-windows-x86_64-setup.exe`](https://github.com/stoatworks-labs/patchwork/releases/download/v0.1.1/patchwork-0.1.1-windows-x86_64-setup.exe) | 274 KB |
+| x64 · .zip archive | [`patchwork-windows-x86_64.zip`](https://github.com/stoatworks-labs/patchwork/releases/latest/download/patchwork-windows-x86_64.zip) | 145 KB |
 
 </details>
 
